@@ -19,6 +19,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/sumce/tunflow/internal/api"
+	"github.com/sumce/tunflow/internal/core"
 	"github.com/sumce/tunflow/internal/webui"
 )
 
@@ -41,6 +42,11 @@ type Options struct {
 	// WebUIEmbedded reports whether WebFS was compiled into the binary,
 	// normally web.Embedded(). It is reported by GET /api/v1/system/info.
 	WebUIEmbedded bool
+
+	// Releases resolves official Mihomo release metadata for
+	// GET /api/v1/core/releases/resolve. A nil value uses the default resolver
+	// backed by the fixed official GitHub Releases source.
+	Releases core.ReleaseResolver
 }
 
 // Server is the composed HTTP handler for the TunFlow controller.
@@ -80,6 +86,7 @@ func New(opts Options) (*Server, error) {
 		Version:       opts.Version,
 		WebUIEmbedded: opts.WebUIEmbedded,
 		WebUISource:   string(ui.Source()),
+		Releases:      opts.Releases,
 	})
 
 	// Everything outside /api belongs to the WebUI, including the SPA

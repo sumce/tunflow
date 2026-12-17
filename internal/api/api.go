@@ -7,15 +7,20 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"path"
 	"runtime"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+
+	"github.com/sumce/tunflow/internal/core"
 )
 
 const (
@@ -46,6 +51,11 @@ type Config struct {
 	// Now returns the current time. It defaults to time.Now and exists so that
 	// tests can assert deterministic timestamps.
 	Now func() time.Time
+
+	// Releases resolves official Mihomo release metadata for
+	// GET /api/v1/core/releases/resolve. A nil value builds the default
+	// resolver backed by the fixed official GitHub Releases source.
+	Releases core.ReleaseResolver
 }
 
 // HealthResponse is the body returned by GET /api/v1/health.
@@ -74,6 +84,18 @@ type ErrorResponse struct {
 	Message string `json:"message"`
 }
 
+// CoreReleaseResponse is the body returned by
+// GET /api/v1/core/releases/resolve. It intentionally carries only trusted
+// metadata: the download URL is not part of the API contract.
+type CoreReleaseResponse struct {
+	Version   string `json:"version"`
+	OS        string `json:"os"`
+	Arch      string `json:"arch"`
+	AssetName string `json:"assetName"`
+	SizeBytes int64  `json:"sizeBytes"`
+	SHA256    string `json:"sha256"`
+}
+
 // IsAPIPath reports whether rawPath belongs to the /api namespace. The path is
 // cleaned first so variants such as "//api", "/api/" or "/x/../api/v1/health"
 // cannot slip past the API guard and reach the WebUI's SPA fallback. It is used
@@ -92,6 +114,8 @@ type handler struct {
 	webUIEmbedded bool
 	webUISource   string
 	now           func() time.Time
+	releases      core.ReleaseResolver
+	releaseErr    error
 }
 
 func newHandler(cfg Config) *handler {
@@ -104,12 +128,22 @@ func newHandler(cfg Config) *handler {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &handler{
+	h := &handler{
 		version:       cfg.Version,
 		webUIEmbedded: cfg.WebUIEmbedded,
 		webUISource:   cfg.WebUISource,
 		now:           cfg.Now,
+		releases:      cfg.Releases,
 	}
+	if h.releases == nil {
+		resolver, err := core.NewResolver(core.ResolverOptions{})
+		if err != nil {
+			h.releaseErr = err
+		} else {
+			h.releases = resolver
+		}
+	}
+	return h
 }
 
 // Mount registers the versioned API routes on r under /api.
@@ -125,6 +159,7 @@ func Mount(r chi.Router, cfg Config) {
 		api.MethodNotAllowed(h.handleMethodNotAllowed)
 		api.Get("/v1/health", h.handleHealth)
 		api.Get("/v1/system/info", h.handleSystemInfo)
+		api.Get("/v1/core/releases/resolve", h.handleCoreReleaseResolve)
 	})
 }
 
@@ -192,11 +227,124 @@ func (h *handler) handleMethodNotAllowed(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+// handleCoreReleaseResolve implements GET /api/v1/core/releases/resolve.
+func (h *handler) handleCoreReleaseResolve(w http.ResponseWriter, r *http.Request) {
+	req, err := parseResolveQuery(r.URL.RawQuery)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, ErrorResponse{
+			Error:   "invalid_request",
+			Message: err.Error(),
+		})
+		return
+	}
+	if h.releaseErr != nil || h.releases == nil {
+		writeJSON(w, http.StatusInternalServerError, ErrorResponse{
+			Error:   "internal_error",
+			Message: "internal server error",
+		})
+		return
+	}
+
+	release, err := h.releases.Resolve(r.Context(), req)
+	if err != nil {
+		h.writeResolveError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, CoreReleaseResponse{
+		Version:   release.Version,
+		OS:        release.OS,
+		Arch:      release.Arch,
+		AssetName: release.AssetName,
+		SizeBytes: release.SizeBytes,
+		SHA256:    release.SHA256,
+	})
+}
+
+// parseResolveQuery parses the raw query string explicitly. url.Values can be
+// read without checking the parse error, which silently drops malformed
+// parameters; a corrupted version parameter would then look like an omitted
+// one and wrongly resolve the latest release. Any parse error rejects the
+// whole request with a fixed message that never echoes the raw input.
+func parseResolveQuery(rawQuery string) (core.ResolveRequest, error) {
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return core.ResolveRequest{}, errors.New("query string is malformed")
+	}
+	return parseResolveRequest(query)
+}
+
+// parseResolveRequest validates the frozen query contract. An absent version
+// means "latest stable"; a present but empty or malformed version is rejected.
+func parseResolveRequest(query url.Values) (core.ResolveRequest, error) {
+	var req core.ResolveRequest
+
+	archValues, ok := query["arch"]
+	if !ok || len(archValues) == 0 || archValues[0] == "" {
+		return req, errors.New(`query parameter "arch" is required`)
+	}
+	if len(archValues) > 1 {
+		return req, errors.New(`query parameter "arch" must be provided exactly once`)
+	}
+	if !core.IsSupportedArch(archValues[0]) {
+		return req, errors.New(`query parameter "arch" must be one of: amd64, arm64`)
+	}
+	req.Arch = archValues[0]
+
+	if versionValues, ok := query["version"]; ok {
+		if len(versionValues) != 1 || versionValues[0] == "" {
+			return req, errors.New(`query parameter "version" must not be empty`)
+		}
+		if !core.IsValidVersion(versionValues[0]) {
+			return req, errors.New(`query parameter "version" must be a stable version in the form vMAJOR.MINOR.PATCH`)
+		}
+		req.Version = versionValues[0]
+	}
+	return req, nil
+}
+
+// writeResolveError maps resolver errors onto the frozen error codes. Messages
+// are fixed strings so upstream bodies, URLs and credentials never reach a
+// client.
+func (h *handler) writeResolveError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, context.Canceled) {
+		if r.Context().Err() != nil {
+			// The client went away; nobody is left to receive a response.
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, ErrorResponse{
+			Error:   "internal_error",
+			Message: "internal server error",
+		})
+		return
+	}
+
+	status := http.StatusInternalServerError
+	code := "internal_error"
+	message := "internal server error"
+	switch {
+	case errors.Is(err, core.ErrInvalidRequest):
+		status, code, message = http.StatusBadRequest, "invalid_request", "invalid request"
+	case errors.Is(err, core.ErrReleaseNotFound):
+		status, code, message = http.StatusNotFound, "release_not_found", "requested release was not found"
+	case errors.Is(err, core.ErrAssetNotFound):
+		status, code, message = http.StatusUnprocessableEntity, "asset_not_found", "release does not provide an asset for the requested architecture"
+	case errors.Is(err, core.ErrRateLimited):
+		status, code, message = http.StatusTooManyRequests, "rate_limited", "release source rate limit exceeded"
+	case errors.Is(err, core.ErrUpstreamTimeout):
+		status, code, message = http.StatusGatewayTimeout, "upstream_timeout", "release source request timed out"
+	case errors.Is(err, core.ErrInvalidMetadata):
+		status, code, message = http.StatusBadGateway, "invalid_metadata", "release metadata failed integrity validation"
+	case errors.Is(err, core.ErrUpstream):
+		status, code, message = http.StatusBadGateway, "upstream_error", "release source request failed"
+	}
+	writeJSON(w, status, ErrorResponse{Error: code, Message: message})
+}
+
 // allowedMethods reports the methods a known API path accepts so that 405
 // responses carry the Allow header required by RFC 9110.
 func allowedMethods(path string) string {
 	switch path {
-	case "/api/v1/health", "/api/v1/system/info":
+	case "/api/v1/health", "/api/v1/system/info", "/api/v1/core/releases/resolve":
 		return http.MethodGet
 	default:
 		return ""

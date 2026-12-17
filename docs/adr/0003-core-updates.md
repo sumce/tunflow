@@ -1,6 +1,6 @@
 # ADR-0003：TunFlow 内置 Mihomo 内核下载与更新
 
-- 状态：Accepted（设计；实现与 OpenWrt 实测仍在后续里程碑）
+- 状态：Accepted（设计；M1.1-A/B 已实现发布解析、下载与压缩包完整性校验；安装/激活/回滚、自动更新与 OpenWrt 实测仍在后续阶段）
 - 日期：2026-12-17
 - 相关：[架构设计](../architecture.md)、[ADR-0002](0002-stack-and-delivery.md)
 

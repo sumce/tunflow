@@ -1,0 +1,288 @@
+package iface
+
+import (
+	"context"
+	"errors"
+	"net"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/sumce/tunflow/internal/core"
+)
+
+// Interface states are deliberately small: the API only reports running after
+// the TUN device and the policy route were verified.
+const (
+	StateStopped = "stopped"
+	StateRunning = "running"
+	StateError   = "error"
+)
+
+const (
+	// Single-interface MVP constants. They are reserved for TunFlow's own
+	// nftables table, fwmark, ip rule priority and routing table.
+	mvpTable       = 2001
+	mvpMark        = 0x1001
+	mvpRulePref    = 9000
+	tunSubnet      = "198.18.0.0/30"
+	tunLocalIP     = "198.18.0.1"
+	tunPeerIP      = "198.18.0.2"
+	tunAliasPrefix = "tunflow:"
+	routeProto     = 200
+)
+
+var (
+	ErrNotFound     = errors.New("interface: not found")
+	ErrExists       = errors.New("interface: already exists")
+	ErrInvalid      = errors.New("interface: invalid request")
+	ErrCoreNotReady = errors.New("interface: core runtime is not prepared")
+	ErrBackend      = errors.New("interface: runtime backend failed")
+	ErrBusy         = errors.New("interface: runtime operation already in progress")
+)
+
+var (
+	interfaceNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,31}$`)
+	versionPattern       = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$`)
+	hostnameLabelPattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+)
+
+// Interface is the persisted desired configuration plus the last observed
+// runtime state. Socks5Username/Socks5Password are intentionally excluded from
+// JSON; API responses use HasCredentials instead.
+type Interface struct {
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	SourceIP       string    `json:"sourceIp"`
+	Socks5Host     string    `json:"socks5Host"`
+	Socks5Port     int       `json:"socks5Port"`
+	Socks5Username string    `json:"-"`
+	Socks5Password string    `json:"-"`
+	HasCredentials bool      `json:"hasCredentials"`
+	State          string    `json:"state"`
+	LastError      string    `json:"lastError"`
+	CoreVersion    string    `json:"coreVersion"`
+	Device         string    `json:"device"`
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+// CreateRequest is the validated input for POST /api/v1/interfaces.
+type CreateRequest struct {
+	Name           string
+	SourceIP       string
+	Socks5Host     string
+	Socks5Port     int
+	Socks5Username string
+	Socks5Password string
+}
+
+// UpdateRequest updates the editable fields. Empty credential strings keep the
+// existing credentials; changing credentials requires both values.
+type UpdateRequest struct {
+	Name           string
+	SourceIP       string
+	Socks5Host     string
+	Socks5Port     int
+	Socks5Username string
+	Socks5Password string
+}
+
+// RuntimeStatus reports the prepared Mihomo executable for the current host
+// architecture. It never exposes filesystem paths.
+type RuntimeStatus struct {
+	Ready   bool   `json:"ready"`
+	Version string `json:"version"`
+	Arch    string `json:"arch"`
+}
+
+// ArtifactSource is implemented by storage.CoreStore. Only verified official
+// archives (trusted SHA-256, matching size and local architecture) reach the
+// runtime extraction path.
+type ArtifactSource interface {
+	ListArtifacts(ctx context.Context) ([]core.Artifact, error)
+	VerifiedArtifactPath(ctx context.Context, version, arch string) (string, core.Artifact, error)
+}
+
+// Backend owns the platform-specific Mihomo process, TUN device and policy
+// routing. Tests substitute a fake implementation; non-Linux builds return a
+// clear unsupported error instead of pretending the data path works.
+type Backend interface {
+	FreeBytes(path string) (uint64, error)
+	VerifyCore(ctx context.Context, binaryPath, version string) error
+	CheckConflicts(ctx context.Context, spec EngineSpec) error
+	StartEngine(ctx context.Context, spec EngineSpec) (EngineHandle, error)
+	InstallPolicy(ctx context.Context, spec EngineSpec) error
+	RepairPolicy(ctx context.Context, spec EngineSpec) error
+	VerifyPolicy(ctx context.Context, spec EngineSpec) error
+	StopEngine(ctx context.Context, handle EngineHandle) error
+	RemovePolicy(ctx context.Context, spec EngineSpec) error
+	RemoveDevice(ctx context.Context, spec EngineSpec) error
+}
+
+type EngineHandle interface {
+	Done() <-chan struct{}
+	Wait() error
+}
+
+// EngineSpec is the complete, self-contained desired runtime state for one
+// interface. It is never returned by the API.
+type EngineSpec struct {
+	InterfaceID  string
+	Name         string
+	Device       string
+	SourceIP     string
+	Socks5Host   string
+	Socks5Port   int
+	Username     string
+	Password     string
+	CoreVersion  string
+	BinaryPath   string
+	RuntimeDir   string
+	ConfigPath   string
+	LogPath      string
+	Table        int
+	Mark         uint32
+	RulePref     int
+	ExcludeCIDRs []string
+	Mask         uint32
+}
+
+func currentArch() string {
+	switch runtime.GOARCH {
+	case core.ArchAMD64:
+		return core.ArchAMD64
+	case core.ArchARM64:
+		return core.ArchARM64
+	default:
+		return runtime.GOARCH
+	}
+}
+
+func normalizeCreate(req CreateRequest) (CreateRequest, error) {
+	req.Name = strings.TrimSpace(req.Name)
+	req.SourceIP = strings.TrimSpace(req.SourceIP)
+	req.Socks5Host = strings.TrimSpace(req.Socks5Host)
+	if err := validateName(req.Name); err != nil {
+		return req, err
+	}
+	if err := validateSourceIP(req.SourceIP); err != nil {
+		return req, err
+	}
+	host, err := normalizeSocks5Host(req.Socks5Host)
+	if err != nil {
+		return req, err
+	}
+	req.Socks5Host = host
+	if req.Socks5Port < 1 || req.Socks5Port > 65535 {
+		return req, invalid("socks5Port must be between 1 and 65535")
+	}
+	if err := validateCredentials(req.Socks5Username, req.Socks5Password); err != nil {
+		return req, err
+	}
+	return req, nil
+}
+
+func normalizeUpdate(req UpdateRequest, existing Interface) (UpdateRequest, error) {
+	normalized, err := normalizeCreate(CreateRequest{
+		Name: req.Name, SourceIP: req.SourceIP, Socks5Host: req.Socks5Host,
+		Socks5Port: req.Socks5Port, Socks5Username: req.Socks5Username,
+		Socks5Password: req.Socks5Password,
+	})
+	if err != nil {
+		return req, err
+	}
+	// Clearing both credential fields keeps the stored credential pair.
+	if normalized.Socks5Username == "" && normalized.Socks5Password == "" {
+		normalized.Socks5Username = existing.Socks5Username
+		normalized.Socks5Password = existing.Socks5Password
+	}
+	if err := validateCredentials(normalized.Socks5Username, normalized.Socks5Password); err != nil {
+		return req, err
+	}
+	return UpdateRequest{
+		Name: normalized.Name, SourceIP: normalized.SourceIP,
+		Socks5Host: normalized.Socks5Host, Socks5Port: normalized.Socks5Port,
+		Socks5Username: normalized.Socks5Username, Socks5Password: normalized.Socks5Password,
+	}, nil
+}
+
+func validateName(name string) error {
+	if !interfaceNamePattern.MatchString(name) {
+		return invalid("name must be 2-32 lowercase letters, digits or hyphens")
+	}
+	return nil
+}
+
+func validateSourceIP(raw string) error {
+	ip := net.ParseIP(raw)
+	if ip == nil || ip.To4() == nil {
+		return invalid("sourceIp must be an IPv4 address")
+	}
+	ip = ip.To4()
+	if ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() || ip.Equal(net.IPv4bcast) {
+		return invalid("sourceIp must be a unicast LAN client address")
+	}
+	if ip[0] == 198 && (ip[1]&0xfe) == 18 {
+		return invalid("sourceIp must not use the TunFlow TUN benchmark range 198.18.0.0/15")
+	}
+	return nil
+}
+
+func normalizeSocks5Host(raw string) (string, error) {
+	host := strings.TrimSpace(raw)
+	if host == "" || len(host) > 253 || strings.ContainsAny(host, " \t\r\n/@\\?#") {
+		return "", invalid("socks5Host is invalid")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.To4() == nil {
+			return "", invalid("socks5Host must be an IPv4 address or hostname")
+		}
+		return ip.String(), nil
+	}
+	if strings.HasSuffix(host, ".") {
+		host = strings.TrimSuffix(host, ".")
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) == 0 {
+		return "", invalid("socks5Host is invalid")
+	}
+	for _, label := range labels {
+		if !hostnameLabelPattern.MatchString(label) {
+			return "", invalid("socks5Host is invalid")
+		}
+	}
+	return strings.ToLower(host), nil
+}
+
+func validateCredentials(username, password string) error {
+	if len(username) > 255 || len(password) > 255 {
+		return invalid("SOCKS5 credentials are too long")
+	}
+	for _, value := range []string{username, password} {
+		if strings.ContainsAny(value, "\r\n\x00") {
+			return invalid("SOCKS5 credentials contain unsupported control characters")
+		}
+	}
+	if (username == "") != (password == "") {
+		return invalid("username and password must be provided together")
+	}
+	return nil
+}
+
+func validateVersion(version string) error {
+	if version == "" || !versionPattern.MatchString(version) {
+		return invalid("core version is invalid")
+	}
+	return nil
+}
+
+func invalid(message string) error {
+	return &invalidError{message: message}
+}
+
+type invalidError struct{ message string }
+
+func (e *invalidError) Error() string { return e.message }
+func (e *invalidError) Unwrap() error { return ErrInvalid }

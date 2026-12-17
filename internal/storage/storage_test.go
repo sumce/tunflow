@@ -68,7 +68,7 @@ func TestOpenCreatesDatabaseAndAppliesMigrations(t *testing.T) {
 		t.Fatalf("expected at least one applied migration, got version %d", version)
 	}
 
-	for _, table := range []string{"schema_migrations", "settings"} {
+	for _, table := range []string{"schema_migrations", "settings", "core_downloads", "core_artifacts"} {
 		var name string
 		err := store.DB().QueryRowContext(ctx,
 			`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, table,
@@ -92,6 +92,22 @@ func TestOpenCreatesDatabaseAndAppliesMigrations(t *testing.T) {
 		t.Errorf("applied_at %q is not RFC3339: %v", appliedAt, err)
 	} else if _, offset := parsed.Zone(); offset != 0 {
 		t.Errorf("applied_at %q is not UTC", appliedAt)
+	}
+
+	var coreName, coreAppliedAt string
+	if err := store.DB().QueryRowContext(ctx,
+		`SELECT name, applied_at FROM schema_migrations WHERE version = 2`,
+	).Scan(&coreName, &coreAppliedAt); err != nil {
+		t.Fatalf("read migration 2 row: %v", err)
+	}
+	if coreName != "core download tasks and artifacts" {
+		t.Errorf("migration 2 name = %q, want %q", coreName, "core download tasks and artifacts")
+	}
+	parsedCore, err := time.Parse(time.RFC3339, coreAppliedAt)
+	if err != nil {
+		t.Errorf("migration 2 applied_at %q is not RFC3339: %v", coreAppliedAt, err)
+	} else if _, offset := parsedCore.Zone(); offset != 0 {
+		t.Errorf("migration 2 applied_at %q is not UTC", coreAppliedAt)
 	}
 }
 

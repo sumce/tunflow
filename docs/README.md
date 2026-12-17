@@ -9,6 +9,7 @@
 | [ADR-0003：内核自动更新](adr/0003-core-updates.md) | TunFlow 内置的 Mihomo 下载、校验、激活、回滚与存储策略 |
 | [Spike 001：单实例多 TUN](spikes/001-tun-runtime.md) | OpenWrt 测试机上的运行时验证结果与限制 |
 | [Spike 002：M0 基线验证](spikes/002-m0-baseline-smoke.md) | 本地、CI 与 OpenWrt 上的控制器/内嵌 WebUI/单二进制冒烟结果 |
+| [Spike 003：Core 下载与校验](spikes/003-core-download-smoke.md) | M1.1-A/B 离线测试、宿主真实下载、取消/重启恢复与性能测量记录 |
 | [开发指南](development.md) | 环境搭建、本地运行、构建、测试和贡献流程 |
 | [路线图](roadmap.md) | 从开发准备到打包加固的阶段计划 |
 | [OpenAPI 契约](../api/openapi.yaml) | Controller REST API 契约 |

@@ -14,11 +14,11 @@
 
 - 仓库：<https://github.com/sumce/tunflow>
 - Go 模块：`github.com/sumce/tunflow`
-- 阶段：**M0 开发基线（已完成）**。Go Controller 骨架、SQLite 初始化、WebUI 骨架、单二进制嵌入、CI 工作流和 OpenWrt 打包骨架已就绪；本地验证已通过。
-- GitHub Actions 的 WebUI、Go 与 embedded-binary 三个 job 已在 `main` 上通过（[run 50045193953](https://github.com/sumce/tunflow/actions/runs/50045193953)）。OpenWrt SDK 打包和设备上的 procd 安装仍待验证，不能提前声称通过。
-- 当前 API 只有 `GET /api/v1/health` 与 `GET /api/v1/system/info`。没有认证；Controller 默认只监听 `127.0.0.1:8080`。
-- 当前没有任何 TUN、策略路由、nftables、Mihomo 进程管理或内核下载实现。
-- 下一阶段是 **M1 单接口纵向切片**：单接口配置到流量、TunFlow 自主下载/更新 Mihomo 内核、Engine 协调、策略路由与配置事务。详见 [路线图](docs/roadmap.md)。
+- 阶段：**M0 开发基线（已完成）；M1.1-A（发布解析与 `/cores` 版本查询）与 M1.1-B（下载、压缩包校验、任务/工件与 `/cores` 下载交互）已实现**。Go Controller 骨架、SQLite 初始化与 core 表迁移、WebUI、单二进制嵌入、CI 工作流和 OpenWrt 打包骨架已就绪；本地与宿主 Windows 真实下载验证已完成，详见 [Spike 003](docs/spikes/003-core-download-smoke.md)。
+- GitHub Actions 的 WebUI/Go/embedded-binary 三个 job 已在 M0 `main` 上通过（[run 50045193953](https://github.com/sumce/tunflow/actions/runs/50045193953)）；M1.1-B 的 CI（含 `npm test`、integration 与 `go test -race`）已在 PR #3 中通过；后续变更以最新 Actions 结果为准。OpenWrt SDK 打包和设备上的 procd 安装仍待验证，不能提前声称通过。
+- 当前 API 包括 `GET /api/v1/health`、`GET /api/v1/system/info`、`GET /api/v1/core/releases/resolve`、`/api/v1/core/downloads`（创建/列表/单任务/取消）、`GET /api/v1/core/artifacts`。没有认证；写端点只接受本机回环且同源（或本机 Vite 开发源）的 JSON 请求；Controller 默认只监听 `127.0.0.1:8080`。
+- 当前没有任何 TUN、策略路由、nftables 或 Mihomo 进程管理实现；内核只做到发布元数据解析、压缩包下载与 SHA-256/gzip 校验，**不执行下载的文件**，安装/激活/切换/回滚/自动更新与 Engine 生命周期仍未实现。
+- 下一阶段是 **M1 其余部分**：单接口配置到流量、内核安装/激活/回滚、Engine 协调、策略路由与配置事务。详见 [路线图](docs/roadmap.md)。
 
 ## 不可违背的约束
 
@@ -50,11 +50,11 @@
 
 ```text
 cmd/tunflow/              Controller 入口（参数/env、SQLite、HTTP、优雅关闭）
-internal/api/             版本化 REST 路由（当前 health、system info）
+internal/api/             版本化 REST 路由（health、system info、core releases/downloads/artifacts）
 internal/server/          API + WebUI 组装、中间件、请求日志、恢复
 internal/webui/           静态资源、SPA fallback、404 与安全规则
-internal/storage/         SQLite 打开、迁移、settings
-internal/core/            [规划] 内核下载/校验/激活/回滚
+internal/storage/         SQLite 打开、迁移、settings、core 下载任务/工件与文件暂存/恢复
+internal/core/            Mihomo 发布解析、下载/校验、下载任务管理（安装/激活/回滚规划中）
 internal/interface/       [规划] 虚拟接口（package iface）
 internal/network/         [规划] TUN、策略路由、nftables/fw4
 internal/orchestration/   [规划] Engine 调度、配置事务
@@ -65,7 +65,7 @@ web/                      React + TypeScript + Vite WebUI；embed*.go 负责嵌�
 api/openapi.yaml          OpenAPI 契约；新增或修改 API 必须同步
 openwrt/                  打包草稿（未在 SDK 验证）；不要声称可直接构建
 docs/                     架构、ADR、验证报告、开发、路线图、领域模型
-tests/                    后续集成测试计划；单测在各包内
+tests/                    集成测试计划、验收清单与离线集成测试；单测在各包内
 ```
 
 ## 常用命令
@@ -75,11 +75,14 @@ tests/                    后续集成测试计划；单测在各包内
 gofmt -l cmd internal tests web
 go vet ./...
 go test ./...
+# 竞态检测（需要 CGO 工具链，在 Linux/CI/WSL 运行）
+go test -race ./internal/core ./internal/storage ./internal/api ./internal/server
 CGO_ENABLED=0 go build ./cmd/tunflow
 
 # WebUI
 cd web
 npm ci
+npm test
 npm run lint
 npm run typecheck
 npm run build

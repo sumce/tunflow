@@ -1,6 +1,6 @@
 # TunFlow 路线图
 
-> 状态：M0 开发基线已完成（2026-12-17）  
+> 状态：M0 开发基线已完成（2026-12-17）；M1.1-A/B 内核发布解析与下载校验已实现（M1 其余部分仍规划中）
 > 更新日期：2026-12-17  
 > 相关文档：[架构设计](architecture.md)、[领域模型](domain-model.md)、[运行时架构 ADR](adr/0001-runtime-engine.md)、[内核更新 ADR](adr/0003-core-updates.md)、[单实例多 TUN 验证报告](spikes/001-tun-runtime.md)
 
@@ -11,7 +11,7 @@
 | 阶段 | 主题 | 状态 | 核心结果 |
 | --- | --- | --- | --- |
 | M0 | 开发准备 | 已完成 | 可运行、可测试、可协作的工程基线 |
-| M1 | 单接口纵向切片（含内核自动下载/更新） | 规划中 | 一个虚拟接口在 OpenWrt 上端到端可用，内核由 TunFlow 自管理 |
+| M1 | 单接口纵向切片（含内核自动下载/更新） | 进行中（M1.1-A/B 已实现） | 一个虚拟接口在 OpenWrt 上端到端可用，内核由 TunFlow 自管理 |
 | M2 | 多接口与 Shared/Dedicated Engine | 规划中 | 多个虚拟接口共存、隔离与调度 |
 | M3 | 订阅 / 节点 / 链路 / 调度 | 规划中 | 真实代理出口与出口编排 |
 | M4 | 拓扑编排 / 监控诊断 | 规划中 | 可视化编排与可观测、可诊断 |
@@ -87,6 +87,13 @@
 - nftables 与 firewall4 共存，以及 LAN 接口/设备/MAC 入口绑定。
 - 策略路由与 IPv6、PPP/PPPoE、多 WAN 的交互。
 - 内核更新过程中的 Engine 重启影响与回滚时延。
+
+### 状态备注（2026-12-17，M1.1-A/B）
+
+- **M1.1-A 已实现**：通过固定官方 GitHub Releases 解析稳定版发布元数据（拒绝 draft/prerelease，amd64 仅接受 compatible 优先与 v1 回退，arm64 精确匹配，校验 SHA-256/大小/可信下载 URL），提供 `GET /api/v1/core/releases/resolve`；WebUI `/cores` 支持版本查询与 SHA-256 复制。
+- **M1.1-B 已实现**：后台下载任务（`resolving / downloading / verifying / succeeded / failed / canceled`）、进度内存更新与轮询、幂等取消、失败/取消重试、重启后中断任务标 `failed(interrupted)`、最多一个活动下载与 `409 download_busy`；下载器按可信元数据校验大小与 SHA-256，并流式校验 gzip CRC/长度（不保留解压数据、不执行二进制）；压缩包按版本/架构/平台隔离，使用私有暂存目录 + 原子提交；SQLite 追加 v2 迁移记录任务/工件元数据；提供 `/api/v1/core/downloads`（创建/列表/单任务/取消）与 `/api/v1/core/artifacts`，并限制写端点为回环同源（或本机 Vite 开发源）的 JSON 请求；`/cores` 支持下载进度、取消/重试、已下载并校验与工件清单。
+- **已验证**：离线 Go 单元/组件测试使用本地 `httptest` 与临时目录覆盖两类架构、超时、重定向、大小/摘要不符、损坏 gzip、解压超限、磁盘不足注入、取消/完成竞态、失败重试、v1 旧库升级、重启恢复与写保护；前端 `npm test`/lint/typecheck/build 通过；宿主 Windows 上以隔离数据目录完成真实官方 `v1.19.35` amd64/arm64 下载、独立字节数/SHA-256 核对、重启恢复、取消/重试与中断恢复，详见 [Spike 003](spikes/003-core-download-smoke.md)。
+- **未验证/未实现**：未在 OpenWrt 测试机上运行本轮下载校验（测试机链路/工具链限制，见 Spike 003），未在 ARM64 设备上运行；未实现 `mihomo -v` 执行、安装、激活、切换、回滚、自动更新策略、Engine 协调、TUN/策略路由/防火墙；未完成完整的 OpenWrt 真机验收与 OpenWrt SDK 打包。不得把这些能力描述为已可用。
 
 ## 3. M2 多接口与 Shared/Dedicated Engine
 

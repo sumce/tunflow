@@ -47,6 +47,14 @@ type Options struct {
 	// GET /api/v1/core/releases/resolve. A nil value uses the default resolver
 	// backed by the fixed official GitHub Releases source.
 	Releases core.ReleaseResolver
+
+	// Downloads serves the core archive download and artifact endpoints. A nil
+	// value makes those endpoints return 500 internal_error.
+	Downloads core.CoreDownloads
+
+	// Interfaces serves the interface and core runtime endpoints. A nil value
+	// makes those endpoints return 500 internal_error.
+	Interfaces api.InterfaceService
 }
 
 // Server is the composed HTTP handler for the TunFlow controller.
@@ -87,6 +95,8 @@ func New(opts Options) (*Server, error) {
 		WebUIEmbedded: opts.WebUIEmbedded,
 		WebUISource:   string(ui.Source()),
 		Releases:      opts.Releases,
+		Downloads:     opts.Downloads,
+		Interfaces:    opts.Interfaces,
 	})
 
 	// Everything outside /api belongs to the WebUI, including the SPA

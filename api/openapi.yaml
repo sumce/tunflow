@@ -7,10 +7,13 @@ info:
     Initial TunFlow Controller contract for the development baseline.
 
     The API is versioned under `/api/v1` and is served on the local loopback
-    interface by default. Authentication, interface lifecycle, subscriptions,
-    core download/install endpoints, topology orchestration and monitoring
-    endpoints will be added as those modules are implemented. Core release
-    resolution is available under `/api/v1/core/releases/resolve`.
+    interface by default. Authentication, subscriptions, kernel activation and
+    rollback, topology orchestration and monitoring endpoints will be added as
+    those modules are implemented. Core release resolution is available under
+    `/api/v1/core/releases/resolve`, archive download/verification under
+    `/api/v1/core/downloads` and `/api/v1/core/artifacts`, runtime preparation
+    under `/api/v1/core/runtime`, and the M1 MVP interface lifecycle under
+    `/api/v1/interfaces`.
   license:
     name: MIT
     url: https://opensource.org/licenses/MIT
@@ -21,7 +24,9 @@ tags:
   - name: System
     description: Process health and build information
   - name: Core
-    description: Mihomo core release metadata
+    description: Mihomo core release metadata, archive downloads, local artifacts and prepared runtime
+  - name: Interfaces
+    description: M1 MVP virtual interface lifecycle, TUN/policy runtime and SOCKS5 exit
 # Authentication is not part of the development baseline. The API binds to
 # loopback by default and must not be exposed to untrusted networks.
 security: []
@@ -164,7 +169,522 @@ paths:
               example:
                 error: upstream_timeout
                 message: release source request timed out
+  /api/v1/core/downloads:
+    get:
+      tags:
+        - Core
+      operationId: listCoreDownloads
+      summary: List the active core download and recent tasks
+      description: |
+        Returns the current active download task (at most one) and a bounded
+        list of recent tasks, newest first, so the UI can restore progress
+        after a refresh. Progress is kept in memory by the Controller.
+      responses:
+        "200":
+          description: Active task and recent task records
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoreDownloadList"
+        "500":
+          description: Unexpected internal error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      tags:
+        - Core
+      operationId: createCoreDownload
+      summary: Download and verify a stable Mihomo release archive
+      description: |
+        Starts a background download of the exact stable release version shown
+        to the user. The Controller resolves trusted metadata again from the
+        fixed official source; clients never supply a URL, path, file name or
+        digest. At most one download is active at a time. A new target while
+        another target is active returns `409 download_busy`; a repeated
+        request for the active target, or a target that already has a verified
+        local archive, reuses the existing task and returns `200`.
+
+        Write endpoints accept only loopback requests with a loopback `Host`
+        and same-origin (or local Vite dev/preview) origin, and require
+        `Content-Type: application/json`; cross-origin, non-loopback or
+        non-JSON requests are rejected and no wildcard CORS headers are sent.
+        The task continues after the HTTP request ends.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CoreDownloadRequest"
+      responses:
+        "200":
+          description: Existing active task or verified local archive reused
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoreDownloadTask"
+        "202":
+          description: New download task accepted; poll the task until it reaches a terminal state
+          headers:
+            Location:
+              description: Relative URL of the created task
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoreDownloadTask"
+        "400":
+          description: Invalid JSON body, unsupported architecture or malformed version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: invalid_request
+                message: request body must contain only arch and a stable version
+        "403":
+          description: Write request rejected as cross-origin or otherwise untrusted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: forbidden
+                message: write requests are restricted to same-origin local requests
+        "409":
+          description: Another download target is already active
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: download_busy
+                message: another core download is already active
+        "500":
+          description: Unexpected internal error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/core/downloads/{id}:
+    get:
+      tags:
+        - Core
+      operationId: getCoreDownload
+      summary: Get one core download task
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Download task identifier
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: Current task state and progress
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoreDownloadTask"
+        "404":
+          description: No task exists for the given identifier
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: download_not_found
+                message: download task was not found
+        "500":
+          description: Unexpected internal error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/core/downloads/{id}/cancel:
+    post:
+      tags:
+        - Core
+      operationId: cancelCoreDownload
+      summary: Cancel a core download task
+      description: |
+        Requests cancellation and returns the task once it has reached a
+        terminal state. Cancellation is idempotent: a task that already
+        succeeded keeps its verified archive, and a failed or canceled task is
+        returned unchanged. If the terminal state cannot be confirmed and
+        persisted (for example while SQLite is write-locked), the request
+        returns `500 internal_error` instead of presenting an older active
+        record as a successful cancellation; after the write failure clears,
+        task list/detail and repeated cancellation converge to the terminal
+        state without restarting the Controller. Same-origin write protection
+        applies.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Download task identifier
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: Task in its final state after cancellation was applied
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoreDownloadTask"
+        "403":
+          description: Write request rejected as cross-origin or otherwise untrusted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: No task exists for the given identifier
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Unexpected internal error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/core/artifacts:
+    get:
+      tags:
+        - Core
+      operationId: listCoreArtifacts
+      summary: List verified local core archives
+      description: |
+        Returns the compressed release archives that were downloaded, verified
+        and are still valid on disk. Entries whose file is missing or no longer
+        matches the recorded size and SHA-256 are never reported. The response
+        does not expose filesystem paths or download URLs. At most 16 verified
+        archives are retained; committing a new archive evicts the oldest one.
+      responses:
+        "200":
+          description: Verified local artifacts, newest first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoreArtifactList"
+        "500":
+          description: Unexpected internal error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/core/runtime:
+    get:
+      tags:
+        - Core
+      operationId: getCoreRuntime
+      summary: Get the prepared Mihomo runtime
+      description: |
+        Reports whether a verified Mihomo executable for the Controller host
+        architecture has been extracted into the private runtime directory.
+        Filesystem paths are never returned.
+      responses:
+        "200":
+          description: Prepared runtime status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoreRuntimeStatus"
+  /api/v1/core/runtime/prepare:
+    post:
+      tags:
+        - Core
+      operationId: prepareCoreRuntime
+      summary: Extract and verify a downloaded Mihomo archive
+      description: |
+        Re-verifies the stored archive SHA-256 and size, checks local
+        architecture and free space, extracts the binary into a private
+        runtime directory with a hard size limit, and validates `mihomo -v`
+        with a timeout. Same-origin write protection applies. Credentials and
+        runtime paths are never returned.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CoreRuntimePrepareRequest"
+      responses:
+        "200":
+          description: Runtime is ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoreRuntimeStatus"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Untrusted write request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: No verified archive for this architecture
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Extraction or version verification failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/interfaces:
+    get:
+      tags:
+        - Interfaces
+      operationId: listInterfaces
+      summary: List virtual interfaces
+      responses:
+        "200":
+          description: Virtual interfaces
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InterfaceList"
+    post:
+      tags:
+        - Interfaces
+      operationId: createInterface
+      summary: Create the M1 MVP virtual interface
+      description: |
+        Creates the single supported virtual interface. A verified prepared
+        Mihomo runtime is required. SOCKS5 credentials are stored only in the
+        private SQLite database and are never returned by the API. Same-origin
+        write protection applies.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InterfaceRequest"
+      responses:
+        "201":
+          description: Interface created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Interface"
+        "400":
+          description: Invalid configuration
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Untrusted write request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Interface already exists or core is not prepared
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Unexpected internal error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/interfaces/{id}:
+    get:
+      tags:
+        - Interfaces
+      operationId: getInterface
+      summary: Get one virtual interface
+      parameters:
+        - $ref: "#/components/parameters/InterfaceId"
+      responses:
+        "200":
+          description: Virtual interface
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Interface"
+        "404":
+          description: Interface not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      tags:
+        - Interfaces
+      operationId: updateInterface
+      summary: Update and apply a virtual interface
+      description: |
+        Updates the single interface. If it is running, the new configuration
+        is applied and the previous running configuration is restored when the
+        new engine or policy cannot be verified. Empty credential fields keep
+        the stored credentials. Same-origin write protection applies.
+      parameters:
+        - $ref: "#/components/parameters/InterfaceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InterfaceRequest"
+      responses:
+        "200":
+          description: Updated interface
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Interface"
+        "400":
+          description: Invalid configuration
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Untrusted write request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Interface not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Apply failed; previous running configuration was restored when possible
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      tags:
+        - Interfaces
+      operationId: deleteInterface
+      summary: Stop and delete the virtual interface
+      parameters:
+        - $ref: "#/components/parameters/InterfaceId"
+      responses:
+        "204":
+          description: Interface removed
+        "403":
+          description: Untrusted write request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Interface not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/interfaces/{id}/start:
+    post:
+      tags:
+        - Interfaces
+      operationId: startInterface
+      summary: Start the interface TUN and policy routing
+      description: |
+        Starts the Shared Engine TUN Listener, installs the TunFlow-only nftables
+        selection and fwmark rule, and verifies the TUN and policy route before
+        reporting `running`. Only IPv4 TCP from the selected source enters the
+        exit; DNS, UDP and IPv6 keep the original path. Same-origin write
+        protection applies.
+      parameters:
+        - $ref: "#/components/parameters/InterfaceId"
+      responses:
+        "200":
+          description: Interface running after verification
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Interface"
+        "403":
+          description: Untrusted write request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Interface not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Core runtime is not prepared
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Engine or policy verification failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/interfaces/{id}/stop:
+    post:
+      tags:
+        - Interfaces
+      operationId: stopInterface
+      summary: Stop the interface and remove only TunFlow-owned resources
+      parameters:
+        - $ref: "#/components/parameters/InterfaceId"
+      responses:
+        "200":
+          description: Interface stopped
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Interface"
+        "403":
+          description: Untrusted write request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Interface not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Stop or cleanup failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 components:
+  parameters:
+    InterfaceId:
+      name: id
+      in: path
+      required: true
+      description: Interface identifier
+      schema:
+        type: string
+        minLength: 1
   schemas:
     Health:
       type: object
@@ -275,6 +795,291 @@ components:
             release metadata, without the `sha256:` prefix. This is asset
             metadata only; the file contents are not verified by this endpoint.
           pattern: '^[0-9a-f]{64}$'
+    CoreDownloadRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - arch
+        - version
+      properties:
+        arch:
+          type: string
+          enum:
+            - amd64
+            - arm64
+        version:
+          type: string
+          description: Exact stable version previously shown to the user
+          pattern: '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          examples:
+            - v1.19.35
+    CoreDownloadTask:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - version
+        - os
+        - arch
+        - assetName
+        - state
+        - bytesDownloaded
+        - bytesTotal
+        - errorCode
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          description: Opaque task identifier
+        version:
+          type: string
+          pattern: '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+        os:
+          type: string
+          const: linux
+        arch:
+          type: string
+          enum:
+            - amd64
+            - arm64
+        assetName:
+          type: string
+          description: Official asset file name; empty while metadata is still being resolved
+        state:
+          type: string
+          enum:
+            - resolving
+            - downloading
+            - verifying
+            - succeeded
+            - failed
+            - canceled
+        bytesDownloaded:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Archive bytes written so far
+        bytesTotal:
+          oneOf:
+            - type: integer
+              format: int64
+              minimum: 1
+            - type: "null"
+          description: Expected archive size in bytes; null while unknown
+        errorCode:
+          oneOf:
+            - $ref: "#/components/schemas/CoreTaskErrorCode"
+            - type: "null"
+          description: Stable failure code; null unless the task failed
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    CoreTaskErrorCode:
+      type: string
+      description: |
+        Stable task failure code. Metadata failures reuse the release resolve
+        error codes (`release_not_found`, `asset_not_found`, `rate_limited`,
+        `upstream_timeout`, `upstream_error`, `invalid_metadata`). Download and
+        verification failures use `download_failed`, `size_mismatch`,
+        `checksum_mismatch`, `invalid_gzip`, `decompressed_too_large`,
+        `archive_too_large`, `disk_full` or `storage_error`. Tasks interrupted
+        by Controller shutdown or a restart use `interrupted`; unexpected
+        internal failures use `internal_error`.
+      enum:
+        - interrupted
+        - internal_error
+        - release_not_found
+        - asset_not_found
+        - rate_limited
+        - upstream_timeout
+        - upstream_error
+        - invalid_metadata
+        - archive_too_large
+        - download_failed
+        - size_mismatch
+        - checksum_mismatch
+        - invalid_gzip
+        - decompressed_too_large
+        - disk_full
+        - storage_error
+    CoreDownloadList:
+      type: object
+      additionalProperties: false
+      required:
+        - active
+        - recent
+      properties:
+        active:
+          oneOf:
+            - $ref: "#/components/schemas/CoreDownloadTask"
+            - type: "null"
+        recent:
+          type: array
+          maxItems: 20
+          description: Recent tasks, newest first, excluding the active task
+          items:
+            $ref: "#/components/schemas/CoreDownloadTask"
+    CoreArtifact:
+      type: object
+      additionalProperties: false
+      required:
+        - version
+        - os
+        - arch
+        - assetName
+        - sizeBytes
+        - sha256
+        - downloadedAt
+      properties:
+        version:
+          type: string
+          pattern: '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+        os:
+          type: string
+          const: linux
+        arch:
+          type: string
+          enum:
+            - amd64
+            - arm64
+        assetName:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+          minimum: 1
+        sha256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        downloadedAt:
+          type: string
+          format: date-time
+    CoreArtifactList:
+      type: object
+      additionalProperties: false
+      required:
+        - artifacts
+      properties:
+        artifacts:
+          type: array
+          items:
+            $ref: "#/components/schemas/CoreArtifact"
+    CoreRuntimePrepareRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        version:
+          type: string
+          description: Optional exact verified version; omitted selects the newest verified archive for this architecture
+    CoreRuntimeStatus:
+      type: object
+      additionalProperties: false
+      required:
+        - ready
+        - version
+        - arch
+      properties:
+        ready:
+          type: boolean
+        version:
+          type: string
+          pattern: '^v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$|^$'
+        arch:
+          type: string
+    InterfaceState:
+      type: string
+      enum:
+        - stopped
+        - running
+        - error
+    Interface:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - sourceIp
+        - socks5Host
+        - socks5Port
+        - hasCredentials
+        - state
+        - lastError
+        - coreVersion
+        - device
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        sourceIp:
+          type: string
+          format: ipv4
+        socks5Host:
+          type: string
+        socks5Port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        hasCredentials:
+          type: boolean
+        state:
+          $ref: "#/components/schemas/InterfaceState"
+        lastError:
+          type: string
+        coreVersion:
+          type: string
+        device:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    InterfaceList:
+      type: object
+      additionalProperties: false
+      required:
+        - interfaces
+      properties:
+        interfaces:
+          type: array
+          items:
+            $ref: "#/components/schemas/Interface"
+    InterfaceRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - sourceIp
+        - socks5Host
+        - socks5Port
+      properties:
+        name:
+          type: string
+        sourceIp:
+          type: string
+          format: ipv4
+        socks5Host:
+          type: string
+        socks5Port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        socks5Username:
+          type: string
+          description: Optional; omitted or empty keeps existing credentials on update
+        socks5Password:
+          type: string
+          format: password
+          writeOnly: true
+          description: Optional; never returned by the API
     ErrorResponse:
       type: object
       additionalProperties: false
@@ -288,6 +1093,8 @@ components:
             Machine-readable error code. Known codes include `invalid_request`,
             `release_not_found`, `asset_not_found`, `rate_limited`,
             `upstream_error`, `invalid_metadata`, `upstream_timeout`,
+            `download_busy`, `download_not_found`, `forbidden`,
+            `interface_not_found`, `interface_exists`, `core_not_prepared`,
             `internal_error`, `not_found` and `method_not_allowed`.
         message:
           type: string

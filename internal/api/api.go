@@ -229,7 +229,7 @@ func (h *handler) handleMethodNotAllowed(w http.ResponseWriter, r *http.Request)
 
 // handleCoreReleaseResolve implements GET /api/v1/core/releases/resolve.
 func (h *handler) handleCoreReleaseResolve(w http.ResponseWriter, r *http.Request) {
-	req, err := parseResolveRequest(r.URL.Query())
+	req, err := parseResolveQuery(r.URL.RawQuery)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{
 			Error:   "invalid_request",
@@ -258,6 +258,19 @@ func (h *handler) handleCoreReleaseResolve(w http.ResponseWriter, r *http.Reques
 		SizeBytes: release.SizeBytes,
 		SHA256:    release.SHA256,
 	})
+}
+
+// parseResolveQuery parses the raw query string explicitly. url.Values can be
+// read without checking the parse error, which silently drops malformed
+// parameters; a corrupted version parameter would then look like an omitted
+// one and wrongly resolve the latest release. Any parse error rejects the
+// whole request with a fixed message that never echoes the raw input.
+func parseResolveQuery(rawQuery string) (core.ResolveRequest, error) {
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return core.ResolveRequest{}, errors.New("query string is malformed")
+	}
+	return parseResolveRequest(query)
 }
 
 // parseResolveRequest validates the frozen query contract. An absent version

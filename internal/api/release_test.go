@@ -156,6 +156,62 @@ func TestCoreReleaseResolveRejectsInvalidQuery(t *testing.T) {
 	}
 }
 
+func TestCoreReleaseResolveRejectsMalformedQueryString(t *testing.T) {
+	cases := []struct {
+		name   string
+		target string
+	}{
+		{
+			name:   "invalid percent encoding in version",
+			target: "/api/v1/core/releases/resolve?arch=amd64&version=v1.19.%ZZ",
+		},
+		{
+			name:   "unescaped semicolon in version",
+			target: "/api/v1/core/releases/resolve?arch=amd64&version=v1.19.34;",
+		},
+		{
+			name:   "valid parameters mixed with malformed parameter",
+			target: "/api/v1/core/releases/resolve?arch=amd64&version=v1.19.35&bad=%ZZ",
+		},
+		{
+			name:   "invalid percent encoding in arch",
+			target: "/api/v1/core/releases/resolve?arch=%ZZ",
+		},
+		{
+			name:   "unescaped semicolon separator",
+			target: "/api/v1/core/releases/resolve?arch=amd64;version=v1.19.35",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &stubReleaseResolver{release: sampleRelease()}
+			h := New(Config{Version: "test", Releases: stub})
+			rec := doRequest(t, h, http.MethodGet, tc.target)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400; body = %q", rec.Code, rec.Body.String())
+			}
+			assertJSONContentType(t, rec)
+			got := decodeBody[ErrorResponse](t, rec)
+			if got.Error != "invalid_request" {
+				t.Errorf("error = %q, want invalid_request", got.Error)
+			}
+			// The raw parse error and the raw query must never reach the client.
+			if got.Message != "query string is malformed" {
+				t.Errorf("message = %q, want the fixed malformed-query message", got.Message)
+			}
+			body := rec.Body.String()
+			for _, forbidden := range []string{"%ZZ", "v1.19", "invalid URL escape", "semicolon", "bad"} {
+				if strings.Contains(body, forbidden) {
+					t.Errorf("response body leaks raw query details (%q): %q", forbidden, body)
+				}
+			}
+			if len(stub.requests) != 0 {
+				t.Errorf("resolver was called %d times for a malformed query string", len(stub.requests))
+			}
+		})
+	}
+}
+
 func TestCoreReleaseResolveErrorMapping(t *testing.T) {
 	cases := []struct {
 		name        string

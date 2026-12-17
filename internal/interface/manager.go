@@ -593,7 +593,7 @@ func (m *Manager) reconcilePolicyLocked(ctx context.Context, inst *runtimeInstan
 	if err := m.backend.VerifyPolicy(ctx, inst.spec); err == nil {
 		return nil
 	}
-	if err := m.backend.InstallPolicy(ctx, inst.spec); err != nil {
+	if err := m.backend.RepairPolicy(ctx, inst.spec); err != nil {
 		return err
 	}
 	return m.backend.VerifyPolicy(ctx, inst.spec)

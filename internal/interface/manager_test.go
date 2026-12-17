@@ -54,6 +54,7 @@ type fakeBackend struct {
 	stopped           int
 	conflictErr       error
 	installCalls      int
+	repairCalls       int
 	verifyNeedsRepair bool
 }
 
@@ -80,11 +81,20 @@ func (f *fakeBackend) InstallPolicy(_ context.Context, spec EngineSpec) error {
 	}
 	return nil
 }
+func (f *fakeBackend) RepairPolicy(_ context.Context, spec EngineSpec) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.repairCalls++
+	if spec.SourceIP == f.failSource {
+		return errors.New("synthetic repair failure")
+	}
+	f.verifyNeedsRepair = false
+	return nil
+}
 func (f *fakeBackend) VerifyPolicy(context.Context, EngineSpec) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.verifyNeedsRepair {
-		f.verifyNeedsRepair = false
 		return errors.New("synthetic missing policy")
 	}
 	return nil
@@ -250,7 +260,7 @@ func TestManagerPolicyWatcherReconcilesLostRules(t *testing.T) {
 	manager.mu.Lock()
 	inst := manager.runtime[item.ID]
 	backend.mu.Lock()
-	before := backend.installCalls
+	before := backend.repairCalls
 	backend.verifyNeedsRepair = true
 	backend.mu.Unlock()
 	err = manager.reconcilePolicyLocked(ctx, inst)
@@ -259,9 +269,9 @@ func TestManagerPolicyWatcherReconcilesLostRules(t *testing.T) {
 		t.Fatalf("reconcilePolicyLocked: %v", err)
 	}
 	backend.mu.Lock()
-	after := backend.installCalls
+	after := backend.repairCalls
 	backend.mu.Unlock()
 	if after != before+1 {
-		t.Errorf("policy repair attempts = %d, want %d", after, before+1)
+		t.Errorf("policy repair calls = %d, want %d", after, before+1)
 	}
 }

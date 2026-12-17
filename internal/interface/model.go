@@ -114,6 +114,7 @@ type Backend interface {
 	CheckConflicts(ctx context.Context, spec EngineSpec) error
 	StartEngine(ctx context.Context, spec EngineSpec) (EngineHandle, error)
 	InstallPolicy(ctx context.Context, spec EngineSpec) error
+	RepairPolicy(ctx context.Context, spec EngineSpec) error
 	VerifyPolicy(ctx context.Context, spec EngineSpec) error
 	StopEngine(ctx context.Context, handle EngineHandle) error
 	RemovePolicy(ctx context.Context, spec EngineSpec) error

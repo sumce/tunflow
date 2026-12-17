@@ -47,8 +47,10 @@ func (b linuxBackend) FreeBytes(path string) (uint64, error) {
 // Resources with TunFlow's ownership markers are stale leftovers and are
 // handled by the subsequent cleanup step.
 func (b linuxBackend) CheckConflicts(ctx context.Context, spec EngineSpec) error {
+	deviceOwned := false
 	if out, err := runCommand(ctx, "ip", "-d", "link", "show", "dev", spec.Device); err == nil {
-		if !strings.Contains(out, tunAliasPrefix+spec.InterfaceID) {
+		deviceOwned = strings.Contains(out, tunAliasPrefix+spec.InterfaceID)
+		if !deviceOwned {
 			return fmt.Errorf("TUN device %s exists but is not owned by TunFlow", spec.Device)
 		}
 	}
@@ -66,12 +68,16 @@ func (b linuxBackend) CheckConflicts(ctx context.Context, spec EngineSpec) error
 			return fmt.Errorf("conflicting policy rule: %s", strings.TrimSpace(line))
 		}
 	}
-	routeOut, err := runCommand(ctx, "ip", "-4", "route", "show", "table", fmt.Sprintf("%d", spec.Table))
+	routeOut, err := b.readRouteTable(ctx, spec)
 	if err != nil {
 		return fmt.Errorf("inspect routing table: %w", err)
 	}
 	for _, line := range strings.Split(routeOut, "\n") {
-		if strings.TrimSpace(line) != "" && !routeLineOwned(line, spec) {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if !routeLineOwned(line, spec) || !deviceOwned {
 			return fmt.Errorf("conflicting route in table %d: %s", spec.Table, strings.TrimSpace(line))
 		}
 	}
@@ -122,21 +128,21 @@ func (b linuxBackend) StartEngine(ctx context.Context, spec EngineSpec) (EngineH
 	for {
 		select {
 		case <-handle.Done():
-			b.cleanupFailedStart(spec.Device)
+			b.cleanupFailedStart(spec)
 			return nil, fmt.Errorf("engine exited before the TUN device was ready: %v", handle.Wait())
 		case <-ctx.Done():
 			b.stopProcess(handle)
-			b.cleanupFailedStart(spec.Device)
+			b.cleanupFailedStart(spec)
 			return nil, ctx.Err()
 		case <-timer.C:
 			b.stopProcess(handle)
-			b.cleanupFailedStart(spec.Device)
+			b.cleanupFailedStart(spec)
 			return nil, fmt.Errorf("TUN device %s did not appear in time", spec.Device)
 		case <-ticker.C:
 			if iface, err := net.InterfaceByName(spec.Device); err == nil && iface.Flags&net.FlagUp != 0 {
 				if _, err := runCommand(ctx, "ip", "link", "set", "dev", spec.Device, "alias", tunAliasPrefix+spec.InterfaceID); err != nil {
 					b.stopProcess(handle)
-					b.cleanupFailedStart(spec.Device)
+					b.cleanupFailedStart(spec)
 					return nil, fmt.Errorf("mark TUN device ownership: %w", err)
 				}
 				return handle, nil
@@ -145,10 +151,10 @@ func (b linuxBackend) StartEngine(ctx context.Context, spec EngineSpec) (EngineH
 	}
 }
 
-func (b linuxBackend) cleanupFailedStart(device string) {
+func (b linuxBackend) cleanupFailedStart(spec EngineSpec) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, _ = runCommand(ctx, "ip", "link", "delete", "dev", device)
+	_ = b.RemoveDevice(ctx, spec)
 }
 
 func (b linuxBackend) stopProcess(handle *processHandle) {
@@ -222,6 +228,25 @@ func nftTableOwned(output string) bool {
 	return strings.Contains(output, `comment "tunflow"`)
 }
 
+func routeTableMissing(output string, err error) bool {
+	if err == nil {
+		return false
+	}
+	text := output + "\n" + err.Error()
+	return strings.Contains(text, "FIB table does not exist")
+}
+
+func (b linuxBackend) readRouteTable(ctx context.Context, spec EngineSpec) (string, error) {
+	out, err := runCommand(ctx, "ip", "-4", "route", "show", "table", fmt.Sprintf("%d", spec.Table))
+	if err != nil {
+		if routeTableMissing(out, err) {
+			return "", nil
+		}
+		return "", err
+	}
+	return out, nil
+}
+
 func ruleLineOwned(line string, spec EngineSpec) bool {
 	trimmed := strings.TrimSpace(line)
 	return strings.HasPrefix(trimmed, fmt.Sprintf("%d:", spec.RulePref)) &&
@@ -251,7 +276,8 @@ func hasOwnedRuleLine(output string, spec EngineSpec) bool {
 func routeLineOwned(line string, spec EngineSpec) bool {
 	trimmed := strings.TrimSpace(line)
 	return strings.HasPrefix(trimmed, "default ") &&
-		strings.Contains(trimmed, " dev "+spec.Device)
+		strings.Contains(trimmed, " dev "+spec.Device) &&
+		strings.Contains(trimmed, fmt.Sprintf("proto %d", routeProto))
 }
 
 func hasOwnedRouteLine(output string, spec EngineSpec) bool {
@@ -265,28 +291,106 @@ func hasOwnedRouteLine(output string, spec EngineSpec) bool {
 
 func (b linuxBackend) InstallPolicy(ctx context.Context, spec EngineSpec) error {
 	// Clear stale TunFlow-owned state before installing this revision.
-	_ = b.RemovePolicy(ctx, spec)
+	if err := b.RemovePolicy(ctx, spec); err != nil {
+		return err
+	}
+	if err := b.loadNftPolicy(ctx, spec); err != nil {
+		return err
+	}
+	if err := b.ensureFw4Allow(ctx, spec); err != nil {
+		_ = b.RemovePolicy(ctx, spec)
+		return fmt.Errorf("allow fw4: %w", err)
+	}
+	if err := b.ensureRule(ctx, spec); err != nil {
+		_ = b.RemovePolicy(ctx, spec)
+		return fmt.Errorf("add policy rule: %w", err)
+	}
+	if err := b.ensureRoute(ctx, spec); err != nil {
+		_ = b.RemovePolicy(ctx, spec)
+		return fmt.Errorf("add policy route: %w", err)
+	}
+	return nil
+}
+
+func (b linuxBackend) loadNftPolicy(ctx context.Context, spec EngineSpec) error {
 	policyPath := spec.RuntimeDir + "/policy.nft"
 	if err := os.WriteFile(policyPath, []byte(b.policyFile(spec)), 0o600); err != nil {
-		return fmt.Errorf("write policy: %w", err)
+		return fmt.Errorf("write nft policy: %w", err)
 	}
 	defer os.Remove(policyPath)
 	if _, err := runCommand(ctx, "nft", "-f", policyPath); err != nil {
 		return fmt.Errorf("load nft policy: %w", err)
 	}
-	if err := b.ensureFw4Allow(ctx, spec); err != nil {
-		_ = b.RemovePolicy(ctx, spec)
-		return fmt.Errorf("allow fw4 forwarding: %w", err)
-	}
-	if _, err := runCommand(ctx, "ip", "-4", "rule", "add", "fwmark", "0x1001/0x1001", "lookup", fmt.Sprintf("%d", spec.Table), "pref", fmt.Sprintf("%d", spec.RulePref)); err != nil {
-		_ = b.RemovePolicy(ctx, spec)
-		return fmt.Errorf("add policy rule: %w", err)
-	}
-	if _, err := runCommand(ctx, "ip", "-4", "route", "replace", "default", "dev", spec.Device, "table", fmt.Sprintf("%d", spec.Table), "proto", fmt.Sprintf("%d", routeProto)); err != nil {
-		_ = b.RemovePolicy(ctx, spec)
-		return fmt.Errorf("add policy route: %w", err)
-	}
 	return nil
+}
+
+func (b linuxBackend) ensureRule(ctx context.Context, spec EngineSpec) error {
+	out, err := runCommand(ctx, "ip", "-4", "rule", "show")
+	if err != nil {
+		return err
+	}
+	owned := false
+	for _, line := range strings.Split(out, "\n") {
+		if ruleLineConflicts(line, spec) && !ruleLineOwned(line, spec) {
+			return fmt.Errorf("conflicting policy rule: %s", strings.TrimSpace(line))
+		}
+		if ruleLineOwned(line, spec) {
+			owned = true
+		}
+	}
+	if owned {
+		return nil
+	}
+	_, err = runCommand(ctx, "ip", "-4", "rule", "add", "fwmark", "0x1001/0x1001", "lookup", fmt.Sprintf("%d", spec.Table), "pref", fmt.Sprintf("%d", spec.RulePref))
+	return err
+}
+
+func (b linuxBackend) ensureRoute(ctx context.Context, spec EngineSpec) error {
+	out, err := b.readRouteTable(ctx, spec)
+	if err != nil {
+		return err
+	}
+	owned := false
+	for _, line := range strings.Split(out, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if !routeLineOwned(line, spec) {
+			return fmt.Errorf("conflicting route in table %d: %s", spec.Table, trimmed)
+		}
+		owned = true
+	}
+	if owned {
+		return nil
+	}
+	_, err = runCommand(ctx, "ip", "-4", "route", "add", "default", "dev", spec.Device,
+		"table", fmt.Sprintf("%d", spec.Table), "proto", fmt.Sprintf("%d", routeProto))
+	return err
+}
+
+// RepairPolicy incrementally restores missing TunFlow policy without deleting
+// existing marking/routing while a firewall reload is in progress.
+func (b linuxBackend) RepairPolicy(ctx context.Context, spec EngineSpec) error {
+	if err := b.CheckConflicts(ctx, spec); err != nil {
+		return err
+	}
+	tableOut, tableErr := runCommand(ctx, "nft", "list", "table", "inet", "tunflow")
+	if tableErr != nil || !nftTableOwned(tableOut) {
+		if tableErr == nil {
+			return fmt.Errorf("nft table inet tunflow exists but is not owned by TunFlow")
+		}
+		if err := b.loadNftPolicy(ctx, spec); err != nil {
+			return err
+		}
+	}
+	if err := b.ensureFw4AllowIncremental(ctx, spec); err != nil {
+		return err
+	}
+	if err := b.ensureRule(ctx, spec); err != nil {
+		return err
+	}
+	return b.ensureRoute(ctx, spec)
 }
 
 func (b linuxBackend) VerifyPolicy(ctx context.Context, spec EngineSpec) error {
@@ -307,7 +411,7 @@ func (b linuxBackend) VerifyPolicy(ctx context.Context, spec EngineSpec) error {
 	if !hasOwnedRuleLine(ruleOut, spec) {
 		return fmt.Errorf("TunFlow policy rule is missing")
 	}
-	routeOut, err := runCommand(ctx, "ip", "-4", "route", "show", "table", fmt.Sprintf("%d", spec.Table))
+	routeOut, err := b.readRouteTable(ctx, spec)
 	if err != nil {
 		return fmt.Errorf("read policy route: %w", err)
 	}
@@ -329,7 +433,10 @@ func (b linuxBackend) VerifyPolicy(ctx context.Context, spec EngineSpec) error {
 		if !strings.Contains(chainOut, `comment "tunflow"`) {
 			return fmt.Errorf("fw4 %s allow rule is missing", chain)
 		}
-		if chain == "input" && (!strings.Contains(chainOut, tunPeerIP) || !strings.Contains(chainOut, tunLocalIP)) {
+		if chain == "forward" && (!strings.Contains(chainOut, spec.SourceIP) || !strings.Contains(chainOut, spec.Device)) {
+			return fmt.Errorf("fw4 forward allow rule is incomplete")
+		}
+		if chain == "input" && (!strings.Contains(chainOut, tunPeerIP) || !strings.Contains(chainOut, tunLocalIP) || !strings.Contains(chainOut, spec.Device)) {
 			return fmt.Errorf("fw4 input allow rule is incomplete")
 		}
 	}
@@ -360,6 +467,47 @@ func (b linuxBackend) ensureFw4Allow(ctx context.Context, spec EngineSpec) error
 	return err
 }
 
+func fw4RulePresent(output, chain string, spec EngineSpec) bool {
+	if !strings.Contains(output, `comment "tunflow"`) {
+		return false
+	}
+	if !strings.Contains(output, spec.Device) {
+		return false
+	}
+	if chain == "forward" {
+		return strings.Contains(output, spec.SourceIP)
+	}
+	return strings.Contains(output, tunPeerIP) && strings.Contains(output, tunLocalIP)
+}
+
+func (b linuxBackend) ensureFw4AllowIncremental(ctx context.Context, spec EngineSpec) error {
+	if _, err := runCommand(ctx, "nft", "list", "table", "inet", "fw4"); err != nil {
+		return nil // firewall4 is not active
+	}
+	forwardOut, forwardErr := runCommand(ctx, "nft", "list", "chain", "inet", "fw4", "forward")
+	if forwardErr == nil && !fw4RulePresent(forwardOut, "forward", spec) {
+		if _, err := runCommand(ctx, "nft", "insert", "rule", "inet", "fw4", "forward",
+			"ip", "saddr", spec.SourceIP,
+			"oifname", spec.Device,
+			"ip", "protocol", "tcp", "accept",
+			"comment", "tunflow"); err != nil {
+			return err
+		}
+	}
+	inputOut, inputErr := runCommand(ctx, "nft", "list", "chain", "inet", "fw4", "input")
+	if inputErr == nil && !fw4RulePresent(inputOut, "input", spec) {
+		if _, err := runCommand(ctx, "nft", "insert", "rule", "inet", "fw4", "input",
+			"iifname", spec.Device,
+			"ip", "saddr", tunPeerIP,
+			"ip", "daddr", tunLocalIP,
+			"ip", "protocol", "tcp", "accept",
+			"comment", "tunflow"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (b linuxBackend) removeFw4Rules(ctx context.Context) error {
 	var errs []string
 	for _, chain := range []string{"forward", "input"} {
@@ -386,6 +534,8 @@ func (b linuxBackend) removeFw4Rules(ctx context.Context) error {
 
 func (b linuxBackend) RemovePolicy(ctx context.Context, spec EngineSpec) error {
 	var errs []string
+	deviceOut, deviceErr := runCommand(ctx, "ip", "-d", "link", "show", "dev", spec.Device)
+	deviceOwned := deviceErr == nil && strings.Contains(deviceOut, tunAliasPrefix+spec.InterfaceID)
 	if tableOut, err := runCommand(ctx, "nft", "list", "table", "inet", "tunflow"); err == nil {
 		if !nftTableOwned(tableOut) {
 			errs = append(errs, "nft table inet tunflow is not TunFlow-owned and was left untouched")
@@ -396,13 +546,45 @@ func (b linuxBackend) RemovePolicy(ctx context.Context, spec EngineSpec) error {
 	if err := b.removeFw4Rules(ctx); err != nil {
 		errs = append(errs, err.Error())
 	}
-	_, _ = runCommand(ctx, "ip", "-4", "rule", "del", "fwmark", "0x1001/0x1001", "lookup", fmt.Sprintf("%d", spec.Table), "pref", fmt.Sprintf("%d", spec.RulePref))
-	_, _ = runCommand(ctx, "ip", "-4", "route", "del", "default", "dev", spec.Device, "table", fmt.Sprintf("%d", spec.Table))
+	if ruleOut, err := runCommand(ctx, "ip", "-4", "rule", "show"); err != nil {
+		errs = append(errs, err.Error())
+	} else {
+		owned := false
+		for _, line := range strings.Split(ruleOut, "\n") {
+			if ruleLineConflicts(line, spec) && !ruleLineOwned(line, spec) {
+				errs = append(errs, "conflicting policy rule left untouched")
+			}
+			if ruleLineOwned(line, spec) {
+				owned = true
+			}
+		}
+		if owned {
+			_, _ = runCommand(ctx, "ip", "-4", "rule", "del", "fwmark", "0x1001/0x1001", "lookup", fmt.Sprintf("%d", spec.Table), "pref", fmt.Sprintf("%d", spec.RulePref))
+		}
+	}
+	routeOut, routeErr := b.readRouteTable(ctx, spec)
+	if routeErr != nil {
+		errs = append(errs, routeErr.Error())
+	} else {
+		owned := false
+		for _, line := range strings.Split(routeOut, "\n") {
+			if routeLineOwned(line, spec) {
+				owned = true
+				break
+			}
+		}
+		if owned && deviceOwned {
+			_, _ = runCommand(ctx, "ip", "-4", "route", "del", "default", "dev", spec.Device,
+				"table", fmt.Sprintf("%d", spec.Table), "proto", fmt.Sprintf("%d", routeProto))
+		} else if owned {
+			errs = append(errs, "route via non-owned TUN left untouched")
+		}
+	}
 
 	if ruleOut, err := runCommand(ctx, "ip", "-4", "rule", "show"); err == nil && hasOwnedRuleLine(ruleOut, spec) {
 		errs = append(errs, "policy rule still present")
 	}
-	if routeOut, err := runCommand(ctx, "ip", "-4", "route", "show", "table", fmt.Sprintf("%d", spec.Table)); err == nil && hasOwnedRouteLine(routeOut, spec) {
+	if routeOut, err := b.readRouteTable(ctx, spec); err == nil && deviceOwned && hasOwnedRouteLine(routeOut, spec) {
 		errs = append(errs, "TunFlow policy route still present")
 	}
 	if tableOut, err := runCommand(ctx, "nft", "list", "table", "inet", "tunflow"); err == nil && nftTableOwned(tableOut) {

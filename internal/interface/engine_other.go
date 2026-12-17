@@ -29,6 +29,8 @@ func (unsupportedBackend) StartEngine(context.Context, EngineSpec) (EngineHandle
 
 func (unsupportedBackend) InstallPolicy(context.Context, EngineSpec) error { return unsupported() }
 
+func (unsupportedBackend) RepairPolicy(context.Context, EngineSpec) error { return unsupported() }
+
 func (unsupportedBackend) VerifyPolicy(context.Context, EngineSpec) error { return unsupported() }
 
 func (unsupportedBackend) StopEngine(context.Context, EngineHandle) error { return nil }

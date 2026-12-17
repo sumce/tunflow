@@ -508,7 +508,7 @@ export function InterfacesPage() {
                   <span>{t('interfaces.socksHost')}</span>
                   <input
                     className="rounded-lg border border-border bg-surface-2/60 px-3 py-2"
-                    placeholder="proxy.example.net"
+                    placeholder="proxy.example.invalid"
                     value={form.socks5Host}
                     onChange={(event) => setForm({ ...form, socks5Host: event.target.value })}
                     disabled={busy !== null}

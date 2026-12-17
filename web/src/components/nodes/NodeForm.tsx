@@ -92,7 +92,7 @@ const PROTOCOL_FIELDS: Record<NodeProtocol, readonly FieldSpec[]> = {
     { key: 'servername', labelKey: 'nodes.field.servername', kind: 'text', autoComplete: 'off' },
     { key: 'network', labelKey: 'nodes.field.network', kind: 'text', placeholder: 'tcp / ws / grpc' },
     { key: 'wsPath', labelKey: 'nodes.field.wsPath', kind: 'text', placeholder: '/ws', show: usesWebSocket },
-    { key: 'wsHost', labelKey: 'nodes.field.wsHost', kind: 'text', placeholder: 'example.com', show: usesWebSocket },
+    { key: 'wsHost', labelKey: 'nodes.field.wsHost', kind: 'text', placeholder: 'example.invalid', show: usesWebSocket },
   ],
   vless: [
     { key: 'uuid', labelKey: 'nodes.field.uuid', kind: 'text', autoComplete: 'off' },
@@ -107,22 +107,22 @@ const PROTOCOL_FIELDS: Record<NodeProtocol, readonly FieldSpec[]> = {
     },
     { key: 'network', labelKey: 'nodes.field.network', kind: 'text', placeholder: 'tcp / ws / grpc' },
     { key: 'wsPath', labelKey: 'nodes.field.wsPath', kind: 'text', placeholder: '/ws', show: usesWebSocket },
-    { key: 'wsHost', labelKey: 'nodes.field.wsHost', kind: 'text', placeholder: 'example.com', show: usesWebSocket },
+    { key: 'wsHost', labelKey: 'nodes.field.wsHost', kind: 'text', placeholder: 'example.invalid', show: usesWebSocket },
   ],
   trojan: [
     { key: 'password', labelKey: 'nodes.field.password', kind: 'password', autoComplete: 'new-password' },
-    { key: 'sni', labelKey: 'nodes.field.sni', kind: 'text', placeholder: 'example.com' },
+    { key: 'sni', labelKey: 'nodes.field.sni', kind: 'text', placeholder: 'example.invalid' },
     { key: 'skipCertVerify', labelKey: 'nodes.field.skipCertVerify', kind: 'checkbox' },
   ],
   hysteria2: [
     { key: 'password', labelKey: 'nodes.field.password', kind: 'password', autoComplete: 'new-password' },
-    { key: 'sni', labelKey: 'nodes.field.sni', kind: 'text', placeholder: 'example.com' },
+    { key: 'sni', labelKey: 'nodes.field.sni', kind: 'text', placeholder: 'example.invalid' },
     { key: 'skipCertVerify', labelKey: 'nodes.field.skipCertVerify', kind: 'checkbox' },
   ],
   tuic: [
     { key: 'uuid', labelKey: 'nodes.field.uuid', kind: 'text', autoComplete: 'off' },
     { key: 'password', labelKey: 'nodes.field.password', kind: 'password', autoComplete: 'new-password' },
-    { key: 'sni', labelKey: 'nodes.field.sni', kind: 'text', placeholder: 'example.com' },
+    { key: 'sni', labelKey: 'nodes.field.sni', kind: 'text', placeholder: 'example.invalid' },
     { key: 'skipCertVerify', labelKey: 'nodes.field.skipCertVerify', kind: 'checkbox' },
   ],
   socks5: [
@@ -134,7 +134,7 @@ const PROTOCOL_FIELDS: Record<NodeProtocol, readonly FieldSpec[]> = {
     { key: 'username', labelKey: 'nodes.field.username', kind: 'text', autoComplete: 'off' },
     { key: 'password', labelKey: 'nodes.field.password', kind: 'password', autoComplete: 'new-password' },
     { key: 'tls', labelKey: 'nodes.field.tls', kind: 'checkbox' },
-    { key: 'sni', labelKey: 'nodes.field.sni', kind: 'text', placeholder: 'example.com' },
+    { key: 'sni', labelKey: 'nodes.field.sni', kind: 'text', placeholder: 'example.invalid' },
   ],
 }
 
@@ -341,7 +341,7 @@ export function NodeForm({ busy, submitting, onSubmit }: NodeFormProps) {
           value={server}
           onChange={(event) => setServer(event.target.value)}
           disabled={busy}
-          placeholder="example.com"
+          placeholder="example.invalid"
           autoComplete="off"
           autoCapitalize="none"
           spellCheck={false}

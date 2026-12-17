@@ -396,7 +396,7 @@ export function SubscriptionsPage() {
                 className={INPUT_CLASS}
                 value={form.url}
                 onChange={(event) => updateForm({ url: event.target.value })}
-                placeholder="https://example.com/subscription"
+                placeholder="https://example.invalid/subscription"
                 autoComplete="off"
                 autoCapitalize="none"
                 spellCheck={false}

@@ -1,9 +1,13 @@
 export type InterfaceState = 'stopped' | 'running' | 'error'
+export type InterfaceExitMode = 'socks5' | 'node'
 
 export type VirtualInterface = {
   id: string
   name: string
   sourceIp: string
+  exitMode: InterfaceExitMode
+  nodeId: string
+  nodeName: string
   socks5Host: string
   socks5Port: number
   hasCredentials: boolean
@@ -24,10 +28,13 @@ export type CoreRuntimeStatus = {
 export type InterfaceInput = {
   name: string
   sourceIp: string
-  socks5Host: string
-  socks5Port: number
-  socks5Username: string
-  socks5Password: string
+  /** Omitted on create means socks5; omitted on update keeps the current mode. */
+  exitMode?: InterfaceExitMode
+  nodeId?: string
+  socks5Host?: string
+  socks5Port?: number
+  socks5Username?: string
+  socks5Password?: string
 }
 
 export type InterfaceErrorKind =
@@ -35,6 +42,8 @@ export type InterfaceErrorKind =
   | 'forbidden'
   | 'interface_not_found'
   | 'interface_exists'
+  | 'node_not_found'
+  | 'node_in_use'
   | 'core_not_prepared'
   | 'internal_error'
   | 'network'
@@ -55,9 +64,13 @@ export class InterfaceApiError extends Error {
 const ERROR_BY_STATUS: Record<number, Partial<Record<string, InterfaceErrorKind>>> = {
   400: { invalid_request: 'invalid_request' },
   403: { forbidden: 'forbidden' },
-  404: { interface_not_found: 'interface_not_found' },
+  404: {
+    interface_not_found: 'interface_not_found',
+    node_not_found: 'node_not_found',
+  },
   409: {
     interface_exists: 'interface_exists',
+    node_in_use: 'node_in_use',
     core_not_prepared: 'core_not_prepared',
   },
   500: { internal_error: 'internal_error' },
@@ -73,6 +86,9 @@ export function isVirtualInterface(value: unknown): value is VirtualInterface {
     typeof value.id === 'string' &&
     typeof value.name === 'string' &&
     typeof value.sourceIp === 'string' &&
+    (value.exitMode === 'socks5' || value.exitMode === 'node') &&
+    typeof value.nodeId === 'string' &&
+    typeof value.nodeName === 'string' &&
     typeof value.socks5Host === 'string' &&
     typeof value.socks5Port === 'number' &&
     typeof value.hasCredentials === 'boolean' &&
@@ -103,7 +119,7 @@ async function interfaceRequest<T>(
 ): Promise<T> {
   const controller = new AbortController()
   let timedOut = false
-  const timer = window.setTimeout(() => {
+  const timer = globalThis.setTimeout(() => {
     timedOut = true
     controller.abort()
   }, timeoutMs)
@@ -143,7 +159,7 @@ async function interfaceRequest<T>(
     if (timedOut) throw new InterfaceApiError('timeout')
     throw new InterfaceApiError('network')
   } finally {
-    window.clearTimeout(timer)
+    globalThis.clearTimeout(timer)
   }
 }
 

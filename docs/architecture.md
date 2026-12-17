@@ -1,7 +1,7 @@
 # TunFlow 架构设计
 
-> 状态：开发基线 v0.1  
-> 更新日期：2026-12-17  
+> 状态：0.1.0-alpha.2 实现基线
+> 更新日期：2026-12-18
 > 相关文档：[领域模型](domain-model.md)、[运行时架构 ADR](adr/0001-runtime-engine.md)、[单实例多 TUN 验证报告](spikes/001-tun-runtime.md)、[路线图](roadmap.md)
 
 ## 1. 目标与约束
@@ -158,7 +158,7 @@ React + TypeScript + Vite，使用 Tailwind CSS、Radix UI、Lucide、React Flow
 
 详细设计见 [ADR-0003](adr/0003-core-updates.md)。TunFlow 自身的发行包升级不在该子系统范围内，仍由 OpenWrt 包管理或人工升级完成。
 
-> **实现状态（2026-12-17，M1.1-A/B）**：已实现固定官方源的稳定版发布解析、按架构选择资产、压缩包下载到私有暂存目录、大小与 SHA-256 校验、gzip CRC/长度流式校验、下载任务进度/取消/重启恢复与已校验工件清单（SQLite 追加迁移保存任务/工件元数据，压缩包不存数据库）；**未实现**执行 `mihomo -v`、安装、激活、切换、回滚与自动更新策略。详见 [Spike 003](spikes/003-core-download-smoke.md) 与 [测试说明](../tests/README.md)；未在 OpenWrt 目标设备上运行本轮下载校验，不得据此宣称 OpenWrt 实测通过。
+> **实现状态（2026-12-18，alpha.2）**：已实现固定官方源的稳定版发布解析、按架构选择资产、压缩包下载到私有暂存目录、大小与 SHA-256 校验、gzip CRC/长度流式校验、下载任务进度/取消/重启恢复与已校验工件清单（SQLite 追加迁移保存任务/工件元数据，压缩包不存数据库）。单接口运行时会把已验证归档提取到私有运行目录、执行 `mihomo -v` 验证并启动 Mihomo；**未实现**自动更新策略、版本激活/切换/回滚与对应的 Engine 更新事务。详见 [Spike 003](spikes/003-core-download-smoke.md) 与 [测试说明](../tests/README.md)。
 
 ### Network Manager
 

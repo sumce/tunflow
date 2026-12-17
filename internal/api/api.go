@@ -64,6 +64,13 @@ type Config struct {
 	// Interfaces serves the virtual interface and core runtime endpoints. A
 	// nil value makes those endpoints return 500 internal_error.
 	Interfaces InterfaceService
+
+	// Subscriptions serves subscription import, refresh and source lifecycle.
+	Subscriptions SubscriptionService
+
+	// Nodes serves the deduplicated node catalog, manual nodes and delay
+	// checks. A nil value makes those endpoints return 500 internal_error.
+	Nodes NodeService
 }
 
 // HealthResponse is the body returned by GET /api/v1/health.
@@ -126,6 +133,8 @@ type handler struct {
 	releaseErr    error
 	downloads     core.CoreDownloads
 	interfaces    InterfaceService
+	subscriptions SubscriptionService
+	nodes         NodeService
 }
 
 func newHandler(cfg Config) *handler {
@@ -146,6 +155,8 @@ func newHandler(cfg Config) *handler {
 		releases:      cfg.Releases,
 		downloads:     cfg.Downloads,
 		interfaces:    cfg.Interfaces,
+		subscriptions: cfg.Subscriptions,
+		nodes:         cfg.Nodes,
 	}
 	if h.releases == nil {
 		resolver, err := core.NewResolver(core.ResolverOptions{})
@@ -186,6 +197,17 @@ func Mount(r chi.Router, cfg Config) {
 		api.Delete("/v1/interfaces/{id}", h.handleDeleteInterface)
 		api.Post("/v1/interfaces/{id}/start", h.handleStartInterface)
 		api.Post("/v1/interfaces/{id}/stop", h.handleStopInterface)
+		api.Get("/v1/subscriptions", h.handleListSubscriptions)
+		api.Post("/v1/subscriptions", h.handleCreateSubscription)
+		api.Get("/v1/subscriptions/{id}", h.handleGetSubscription)
+		api.Put("/v1/subscriptions/{id}", h.handleUpdateSubscription)
+		api.Delete("/v1/subscriptions/{id}", h.handleDeleteSubscription)
+		api.Post("/v1/subscriptions/{id}/refresh", h.handleRefreshSubscription)
+		api.Get("/v1/nodes", h.handleListNodes)
+		api.Post("/v1/nodes", h.handleCreateNode)
+		api.Get("/v1/nodes/{id}", h.handleGetNode)
+		api.Delete("/v1/nodes/{id}", h.handleDeleteNode)
+		api.Post("/v1/nodes/{id}/delay", h.handleTestNodeDelay)
 	})
 }
 
@@ -378,6 +400,10 @@ func allowedMethods(path string) string {
 		return http.MethodGet + ", " + http.MethodPost
 	case "/api/v1/interfaces":
 		return http.MethodGet + ", " + http.MethodPost
+	case "/api/v1/subscriptions":
+		return http.MethodGet + ", " + http.MethodPost
+	case "/api/v1/nodes":
+		return http.MethodGet + ", " + http.MethodPost
 	}
 	if rest, ok := strings.CutPrefix(path, "/api/v1/core/downloads/"); ok && rest != "" {
 		if id, isCancel := strings.CutSuffix(rest, "/cancel"); isCancel {
@@ -399,6 +425,28 @@ func allowedMethods(path string) string {
 		}
 		if !strings.Contains(rest, "/") {
 			return http.MethodGet + ", " + http.MethodPut + ", " + http.MethodDelete
+		}
+	}
+	if rest, ok := strings.CutPrefix(path, "/api/v1/subscriptions/"); ok && rest != "" {
+		if id, action, isAction := strings.Cut(rest, "/"); isAction {
+			if action == "refresh" && id != "" && !strings.Contains(id, "/") {
+				return http.MethodPost
+			}
+			return ""
+		}
+		if !strings.Contains(rest, "/") {
+			return http.MethodGet + ", " + http.MethodPut + ", " + http.MethodDelete
+		}
+	}
+	if rest, ok := strings.CutPrefix(path, "/api/v1/nodes/"); ok && rest != "" {
+		if id, action, isAction := strings.Cut(rest, "/"); isAction {
+			if action == "delay" && id != "" && !strings.Contains(id, "/") {
+				return http.MethodPost
+			}
+			return ""
+		}
+		if !strings.Contains(rest, "/") {
+			return http.MethodGet + ", " + http.MethodDelete
 		}
 	}
 	return ""

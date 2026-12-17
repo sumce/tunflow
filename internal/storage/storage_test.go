@@ -260,6 +260,76 @@ func TestOpenRejectsNewerSchemaVersion(t *testing.T) {
 	}
 }
 
+func TestMigrationAddsExitModeWithoutChangingExistingInterface(t *testing.T) {
+	ctx := testContext(t)
+	dbPath := filepath.Join(t.TempDir(), FileName)
+	raw, err := sql.Open(driverName, dbPath)
+	if err != nil {
+		t.Fatalf("open raw database: %v", err)
+	}
+	statements := []string{
+		`CREATE TABLE schema_migrations (
+			version INTEGER PRIMARY KEY,
+			name TEXT NOT NULL,
+			applied_at TEXT NOT NULL
+		)`,
+		`CREATE TABLE interfaces (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL UNIQUE,
+			source_ip TEXT NOT NULL,
+			socks5_host TEXT NOT NULL,
+			socks5_port INTEGER NOT NULL,
+			socks5_username TEXT NOT NULL,
+			socks5_password TEXT NOT NULL,
+			state TEXT NOT NULL,
+			last_error TEXT NOT NULL,
+			core_version TEXT NOT NULL,
+			device TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		)`,
+		`INSERT INTO schema_migrations (version, name, applied_at) VALUES
+			(1, 'initial schema', '2026-12-17T00:00:00Z'),
+			(2, 'core download tasks and artifacts', '2026-12-17T00:00:00Z'),
+			(3, 'interfaces', '2026-12-17T00:00:00Z')`,
+		`INSERT INTO interfaces
+			(id, name, source_ip, socks5_host, socks5_port, socks5_username, socks5_password,
+			 state, last_error, core_version, device, created_at, updated_at)
+			VALUES ('if_old', 'lan-a', '192.168.1.50', '203.0.113.10', 1080, '', '',
+			 'stopped', '', 'v1.19.35', 'tf01234567', '2026-12-17T00:00:00Z', '2026-12-17T00:00:00Z')`,
+	}
+	for _, statement := range statements {
+		if _, err := raw.ExecContext(ctx, statement); err != nil {
+			_ = raw.Close()
+			t.Fatalf("prepare old schema: %v", err)
+		}
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close raw database: %v", err)
+	}
+
+	store, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open upgraded database: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	var exitMode, nodeID string
+	if err := store.DB().QueryRowContext(ctx,
+		`SELECT exit_mode, node_id FROM interfaces WHERE id = 'if_old'`).Scan(&exitMode, &nodeID); err != nil {
+		t.Fatalf("read upgraded interface: %v", err)
+	}
+	if exitMode != "socks5" || nodeID != "" {
+		t.Errorf("upgraded interface exit = (%q, %q), want (socks5, empty)", exitMode, nodeID)
+	}
+	for _, table := range []string{"subscriptions", "nodes", "node_sources"} {
+		var name string
+		if err := store.DB().QueryRowContext(ctx,
+			`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&name); err != nil {
+			t.Errorf("expected table %q after upgrade: %v", table, err)
+		}
+	}
+}
+
 func TestOpenRejectsInvalidInput(t *testing.T) {
 	ctx := testContext(t)
 

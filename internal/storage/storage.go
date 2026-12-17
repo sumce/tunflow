@@ -254,6 +254,90 @@ var migrations = []migration{
 			return err
 		},
 	},
+	{
+		version: 4,
+		name:    "subscriptions, nodes and interface exit mode",
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			// Subscriptions keep their raw URL or local YAML only in this
+			// private database. The API never returns those fields. A node is
+			// deduplicated by its canonical proxy configuration; node_sources
+			// preserves every subscription (or manual) origin that provides it.
+			statements := []string{
+				`ALTER TABLE interfaces ADD COLUMN exit_mode TEXT NOT NULL DEFAULT 'socks5'`,
+				`ALTER TABLE interfaces ADD COLUMN node_id TEXT NOT NULL DEFAULT ''`,
+				`CREATE TABLE IF NOT EXISTS subscriptions (
+					id               TEXT PRIMARY KEY,
+					name             TEXT NOT NULL,
+					kind             TEXT NOT NULL,
+					url              TEXT NOT NULL,
+					content          TEXT NOT NULL,
+					status           TEXT NOT NULL,
+					last_error       TEXT NOT NULL,
+					last_attempt_at  TEXT NOT NULL,
+					last_success_at  TEXT NOT NULL,
+					skipped_count    INTEGER NOT NULL DEFAULT 0,
+					created_at       TEXT NOT NULL,
+					updated_at       TEXT NOT NULL
+				)`,
+				`CREATE TABLE IF NOT EXISTS nodes (
+					id           TEXT PRIMARY KEY,
+					fingerprint  TEXT NOT NULL UNIQUE,
+					name         TEXT NOT NULL,
+					type         TEXT NOT NULL,
+					server       TEXT NOT NULL,
+					port         INTEGER NOT NULL,
+					config_json  TEXT NOT NULL,
+					created_at   TEXT NOT NULL,
+					updated_at   TEXT NOT NULL
+				)`,
+				`CREATE TABLE IF NOT EXISTS node_sources (
+					id               INTEGER PRIMARY KEY AUTOINCREMENT,
+					node_id          TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+					subscription_id  TEXT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+					kind             TEXT NOT NULL,
+					origin_name      TEXT NOT NULL,
+					source_key       TEXT NOT NULL,
+					created_at       TEXT NOT NULL,
+					UNIQUE(node_id, source_key)
+				)`,
+				`CREATE INDEX IF NOT EXISTS idx_node_sources_subscription ON node_sources (subscription_id)`,
+				`CREATE INDEX IF NOT EXISTS idx_node_sources_node ON node_sources (node_id)`,
+				`CREATE INDEX IF NOT EXISTS idx_interfaces_node ON interfaces (node_id)`,
+				// Application checks give the API useful errors; these triggers
+				// close the race where a node is deleted while an interface is
+				// being created or switched to that node.
+				`CREATE TRIGGER IF NOT EXISTS trg_nodes_in_use_delete
+					BEFORE DELETE ON nodes
+					WHEN EXISTS (
+						SELECT 1 FROM interfaces
+						WHERE exit_mode = 'node' AND node_id = OLD.id
+					)
+					BEGIN
+						SELECT RAISE(ABORT, 'node is referenced by an interface');
+					END`,
+				`CREATE TRIGGER IF NOT EXISTS trg_interfaces_node_insert
+					BEFORE INSERT ON interfaces
+					WHEN NEW.exit_mode = 'node'
+						AND NOT EXISTS (SELECT 1 FROM nodes WHERE id = NEW.node_id)
+					BEGIN
+						SELECT RAISE(ABORT, 'interface node does not exist');
+					END`,
+				`CREATE TRIGGER IF NOT EXISTS trg_interfaces_node_update
+					BEFORE UPDATE OF exit_mode, node_id ON interfaces
+					WHEN NEW.exit_mode = 'node'
+						AND NOT EXISTS (SELECT 1 FROM nodes WHERE id = NEW.node_id)
+					BEGIN
+						SELECT RAISE(ABORT, 'interface node does not exist');
+					END`,
+			}
+			for _, statement := range statements {
+				if _, err := tx.ExecContext(ctx, statement); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	},
 }
 
 // latestSchemaVersion is the highest migration version this binary supports.

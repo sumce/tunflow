@@ -1,7 +1,7 @@
 # TunFlow 路线图
 
-> 状态：M0 开发基线已完成（2026-12-17）；M1.1-A/B 内核发布解析与下载校验已实现（M1 其余部分仍规划中）
-> 更新日期：2026-12-17  
+> 状态：0.1.0-alpha.2；M0、M1.1-A/B、单接口 TUN/SOCKS5/节点运行时与订阅/节点管理已实现（M1 其余部分与 M2/M3 其余能力仍规划中）
+> 更新日期：2026-12-18
 > 相关文档：[架构设计](architecture.md)、[领域模型](domain-model.md)、[运行时架构 ADR](adr/0001-runtime-engine.md)、[内核更新 ADR](adr/0003-core-updates.md)、[单实例多 TUN 验证报告](spikes/001-tun-runtime.md)
 
 本文档描述 TunFlow 从开发基线到 OpenWrt 可发布版本的阶段性目标与验收口径。每个里程碑都以**在真实 OpenWrt 测试环境中可复现的结果**为验收依据，而不是以代码合入或界面完成为准。
@@ -11,13 +11,15 @@
 | 阶段 | 主题 | 状态 | 核心结果 |
 | --- | --- | --- | --- |
 | M0 | 开发准备 | 已完成 | 可运行、可测试、可协作的工程基线 |
-| M1 | 单接口纵向切片（含内核自动下载/更新） | 进行中（M1.1-A/B 已实现） | 一个虚拟接口在 OpenWrt 上端到端可用，内核由 TunFlow 自管理 |
+| M1 | 单接口纵向切片（含内核自动下载/更新） | 进行中（单接口 MVP 已实现） | 一个虚拟接口在 OpenWrt 上端到端可用，内核由 TunFlow 自管理 |
 | M2 | 多接口与 Shared/Dedicated Engine | 规划中 | 多个虚拟接口共存、隔离与调度 |
-| M3 | 订阅 / 节点 / 链路 / 调度 | 规划中 | 真实代理出口与出口编排 |
+| M3 | 订阅 / 节点 / 链路 / 调度 | 进行中（alpha.2 订阅/节点已实现） | 真实代理出口与出口编排 |
 | M4 | 拓扑编排 / 监控诊断 | 规划中 | 可视化编排与可观测、可诊断 |
 | M5 | OpenWrt 打包与加固 | 规划中 | 可安装、可升级、认证受控的发布形态 |
 
 **已由实验验证的前提**（详见[单实例多 TUN 验证报告](spikes/001-tun-runtime.md)）：在 OpenWrt 25.12.6 x86_64 + Mihomo v1.19.35 上，单实例多 TUN Listener 可共存；可为 Listener 分别设置代理组与子规则；热重载增删 Listener 时其他 Listener 存活且传输连接未中断；策略路由可指向不同 TUN 设备；**单实例内的 DNS 是全局的，无法提供接口级独立 DNS**，多实例可以提供独立 DNS；**TUN Listener 重建后，手动管理的路由会失效**。
+
+> **0.1.0-alpha.2 实现范围**：已在单接口 MVP（节点/SOCKS5 出口、TUN、策略路由与 fw4 边界）之上加入多个 HTTPS/本地 YAML 订阅、刷新失败保留上次有效节点、跨订阅去重与来源保留、手动节点、筛选与节点真实延迟检测；虚拟接口可选用节点出口。代理组/链式代理、多接口与完整的内核自动更新/回滚策略仍不在本轮范围。alpha.1 已由负责人完成实际安装验收；alpha.2 的 SDK 构建与 CI 结果以 PR 为准，设备回归由负责人完成。
 
 这些结论直接约束后续阶段：默认使用 Shared Engine；需要接口级独立 DNS、独立故障域、独立内核版本或强隔离的接口必须落到 Dedicated Engine；任何重载或重启后都要重新安装并验证策略路由。
 
@@ -48,7 +50,7 @@
 
 - Controller 骨架、SQLite 迁移、静态 WebUI 托管、WebUI 骨架、测试、CI 工作流与 OpenWrt 打包骨架（draft）已落地。`go test ./...`、`go vet ./...`、`npm run lint`、`npm run build` 已通过；嵌入 WebUI 的单二进制已在本地和 OpenWrt 25.12.6 x86_64 测试机（`/tmp` 临时运行，非软件包安装）使用真实 `web/dist` 验证（`/`、SPA 深链、API 404、`webUISource=embedded`、health/system info），详见 [Spike 002](spikes/002-m0-baseline-smoke.md)。
 - CI 工作流已通过 actionlint 静态检查，并在首次 `main` 推送中通过 WebUI、Go 与 embedded-binary 三个 job（[run 50045193953](https://github.com/sumce/tunflow/actions/runs/50045193953)）；OpenWrt 包尚未在 SDK 中构建，也未在设备上安装验证；init 脚本仅做了 shell 语法与桩逻辑检查。
-- TUN、策略路由、nftables/fw4、Mihomo 进程与内核管理、订阅/节点/链路、真实拓扑与监控均尚未实现。
+- 截至 M0 完成时点，TUN、策略路由、nftables/fw4、Mihomo 进程与内核管理、订阅/节点/链路、真实拓扑与监控均尚未实现；后续进展见本文件顶部状态与 alpha.2 说明。
 - 下一步按本路线图进入 M1（单接口纵向切片与内核自动下载/更新）。
 
 ### 明确不在 M0 范围
@@ -93,7 +95,7 @@
 - **M1.1-A 已实现**：通过固定官方 GitHub Releases 解析稳定版发布元数据（拒绝 draft/prerelease，amd64 仅接受 compatible 优先与 v1 回退，arm64 精确匹配，校验 SHA-256/大小/可信下载 URL），提供 `GET /api/v1/core/releases/resolve`；WebUI `/cores` 支持版本查询与 SHA-256 复制。
 - **M1.1-B 已实现**：后台下载任务（`resolving / downloading / verifying / succeeded / failed / canceled`）、进度内存更新与轮询、幂等取消、失败/取消重试、重启后中断任务标 `failed(interrupted)`、最多一个活动下载与 `409 download_busy`；下载器按可信元数据校验大小与 SHA-256，并流式校验 gzip CRC/长度（不保留解压数据、不执行二进制）；压缩包按版本/架构/平台隔离，使用私有暂存目录 + 原子提交；SQLite 追加 v2 迁移记录任务/工件元数据；提供 `/api/v1/core/downloads`（创建/列表/单任务/取消）与 `/api/v1/core/artifacts`，并限制写端点为回环同源（或本机 Vite 开发源）的 JSON 请求；`/cores` 支持下载进度、取消/重试、已下载并校验与工件清单。
 - **已验证**：离线 Go 单元/组件测试使用本地 `httptest` 与临时目录覆盖两类架构、超时、重定向、大小/摘要不符、损坏 gzip、解压超限、磁盘不足注入、取消/完成竞态、失败重试、v1 旧库升级、重启恢复与写保护；前端 `npm test`/lint/typecheck/build 通过；宿主 Windows 上以隔离数据目录完成真实官方 `v1.19.35` amd64/arm64 下载、独立字节数/SHA-256 核对、重启恢复、取消/重试与中断恢复，详见 [Spike 003](spikes/003-core-download-smoke.md)。
-- **未验证/未实现**：未在 OpenWrt 测试机上运行本轮下载校验（测试机链路/工具链限制，见 Spike 003），未在 ARM64 设备上运行；未实现 `mihomo -v` 执行、安装、激活、切换、回滚、自动更新策略、Engine 协调、TUN/策略路由/防火墙；未完成完整的 OpenWrt 真机验收与 OpenWrt SDK 打包。不得把这些能力描述为已可用。
+- **截至 M1.1-B 时点的未验证/未实现项**：未在 OpenWrt 测试机上运行本轮下载校验（测试机链路/工具链限制，见 Spike 003），未在 ARM64 设备上运行；当时未实现 `mihomo -v` 执行、安装、激活、切换、回滚、自动更新策略、Engine 协调、TUN/策略路由/防火墙。这些能力中的单接口运行时和 alpha.2 订阅/节点已在后续版本实现；自动更新/切换/回滚、多接口与完整 Engine 调度仍未实现。
 
 ## 3. M2 多接口与 Shared/Dedicated Engine
 

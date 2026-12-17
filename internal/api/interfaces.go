@@ -30,6 +30,9 @@ type InterfaceResponse struct {
 	ID             string `json:"id"`
 	Name           string `json:"name"`
 	SourceIP       string `json:"sourceIp"`
+	ExitMode       string `json:"exitMode"`
+	NodeID         string `json:"nodeId"`
+	NodeName       string `json:"nodeName"`
 	Socks5Host     string `json:"socks5Host"`
 	Socks5Port     int    `json:"socks5Port"`
 	HasCredentials bool   `json:"hasCredentials"`
@@ -54,6 +57,8 @@ type RuntimeStatusResponse struct {
 type interfaceWriteRequest struct {
 	Name           *string `json:"name"`
 	SourceIP       *string `json:"sourceIp"`
+	ExitMode       *string `json:"exitMode"`
+	NodeID         *string `json:"nodeId"`
 	Socks5Host     *string `json:"socks5Host"`
 	Socks5Port     *int    `json:"socks5Port"`
 	Socks5Username *string `json:"socks5Username"`
@@ -67,12 +72,22 @@ type prepareRuntimeRequest struct {
 func newInterfaceResponse(item iface.Interface) InterfaceResponse {
 	return InterfaceResponse{
 		ID: item.ID, Name: item.Name, SourceIP: item.SourceIP,
+		ExitMode: item.ExitMode, NodeID: item.NodeID, NodeName: item.NodeName,
 		Socks5Host: item.Socks5Host, Socks5Port: item.Socks5Port,
 		HasCredentials: item.HasCredentials, State: item.State,
 		LastError: item.LastError, CoreVersion: item.CoreVersion,
 		Device: item.Device, CreatedAt: item.CreatedAt.UTC().Format(time.RFC3339),
 		UpdatedAt: item.UpdatedAt.UTC().Format(time.RFC3339),
 	}
+}
+
+func (h *handler) newInterfaceResponse(ctx context.Context, item iface.Interface) InterfaceResponse {
+	if item.ExitMode == iface.ExitModeNode && item.NodeName == "" {
+		if fresh, ok, err := h.interfaces.Get(ctx, item.ID); err == nil && ok {
+			item = fresh
+		}
+	}
+	return newInterfaceResponse(item)
 }
 
 func (h *handler) handleListInterfaces(w http.ResponseWriter, r *http.Request) {
@@ -87,7 +102,7 @@ func (h *handler) handleListInterfaces(w http.ResponseWriter, r *http.Request) {
 	}
 	response := InterfaceListResponse{Interfaces: make([]InterfaceResponse, 0, len(items))}
 	for _, item := range items {
-		response.Interfaces = append(response.Interfaces, newInterfaceResponse(item))
+		response.Interfaces = append(response.Interfaces, h.newInterfaceResponse(r.Context(), item))
 	}
 	writeJSON(w, http.StatusOK, response)
 }
@@ -106,7 +121,7 @@ func (h *handler) handleGetInterface(w http.ResponseWriter, r *http.Request) {
 		writeInterfaceNotFound(w)
 		return
 	}
-	writeJSON(w, http.StatusOK, newInterfaceResponse(item))
+	writeJSON(w, http.StatusOK, h.newInterfaceResponse(r.Context(), item))
 }
 
 func (h *handler) handleCreateInterface(w http.ResponseWriter, r *http.Request) {
@@ -122,19 +137,20 @@ func (h *handler) handleCreateInterface(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "invalid_request", Message: "invalid interface request body"})
 		return
 	}
-	if req.Name == nil || req.SourceIP == nil || req.Socks5Host == nil || req.Socks5Port == nil {
-		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "invalid_request", Message: "name, sourceIp, socks5Host and socks5Port are required"})
+	if req.Name == nil || req.SourceIP == nil {
+		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "invalid_request", Message: "name, sourceIp and an exit configuration are required"})
 		return
 	}
 	item, err := h.interfaces.Create(r.Context(), iface.CreateRequest{
-		Name: *req.Name, SourceIP: *req.SourceIP, Socks5Host: *req.Socks5Host, Socks5Port: *req.Socks5Port,
+		Name: *req.Name, SourceIP: *req.SourceIP, ExitMode: valueOrEmpty(req.ExitMode), NodeID: valueOrEmpty(req.NodeID),
+		Socks5Host: valueOrEmpty(req.Socks5Host), Socks5Port: valueOrInt(req.Socks5Port),
 		Socks5Username: valueOrEmpty(req.Socks5Username), Socks5Password: valueOrEmpty(req.Socks5Password),
 	})
 	if err != nil {
 		writeInterfaceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, newInterfaceResponse(item))
+	writeJSON(w, http.StatusCreated, h.newInterfaceResponse(r.Context(), item))
 }
 
 func (h *handler) handleUpdateInterface(w http.ResponseWriter, r *http.Request) {
@@ -150,19 +166,20 @@ func (h *handler) handleUpdateInterface(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "invalid_request", Message: "invalid interface request body"})
 		return
 	}
-	if req.Name == nil || req.SourceIP == nil || req.Socks5Host == nil || req.Socks5Port == nil {
-		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "invalid_request", Message: "name, sourceIp, socks5Host and socks5Port are required"})
+	if req.Name == nil || req.SourceIP == nil {
+		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "invalid_request", Message: "name, sourceIp and an exit configuration are required"})
 		return
 	}
 	item, err := h.interfaces.Update(r.Context(), chi.URLParam(r, "id"), iface.UpdateRequest{
-		Name: *req.Name, SourceIP: *req.SourceIP, Socks5Host: *req.Socks5Host, Socks5Port: *req.Socks5Port,
+		Name: *req.Name, SourceIP: *req.SourceIP, ExitMode: valueOrEmpty(req.ExitMode), NodeID: valueOrEmpty(req.NodeID),
+		Socks5Host: valueOrEmpty(req.Socks5Host), Socks5Port: valueOrInt(req.Socks5Port),
 		Socks5Username: valueOrEmpty(req.Socks5Username), Socks5Password: valueOrEmpty(req.Socks5Password),
 	})
 	if err != nil {
 		writeInterfaceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, newInterfaceResponse(item))
+	writeJSON(w, http.StatusOK, h.newInterfaceResponse(r.Context(), item))
 }
 
 func (h *handler) handleDeleteInterface(w http.ResponseWriter, r *http.Request) {
@@ -193,7 +210,7 @@ func (h *handler) handleStartInterface(w http.ResponseWriter, r *http.Request) {
 		writeInterfaceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, newInterfaceResponse(item))
+	writeJSON(w, http.StatusOK, h.newInterfaceResponse(r.Context(), item))
 }
 
 func (h *handler) handleStopInterface(w http.ResponseWriter, r *http.Request) {
@@ -209,7 +226,7 @@ func (h *handler) handleStopInterface(w http.ResponseWriter, r *http.Request) {
 		writeInterfaceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, newInterfaceResponse(item))
+	writeJSON(w, http.StatusOK, h.newInterfaceResponse(r.Context(), item))
 }
 
 func (h *handler) handleGetRuntime(w http.ResponseWriter, r *http.Request) {
@@ -272,6 +289,13 @@ func valueOrEmpty(value *string) string {
 	return *value
 }
 
+func valueOrInt(value *int) int {
+	if value == nil {
+		return 0
+	}
+	return *value
+}
+
 func decodeInterfaceWriteRequest(w http.ResponseWriter, r *http.Request) (interfaceWriteRequest, error) {
 	var req interfaceWriteRequest
 	body, err := readStrictJSONObject(w, r, 16<<10)
@@ -297,6 +321,18 @@ func decodeInterfaceWriteRequest(w http.ResponseWriter, r *http.Request) (interf
 				return req, err
 			}
 			req.SourceIP = &value
+		case "exitMode":
+			var value string
+			if err := json.Unmarshal(raw, &value); err != nil {
+				return req, err
+			}
+			req.ExitMode = &value
+		case "nodeId":
+			var value string
+			if err := json.Unmarshal(raw, &value); err != nil {
+				return req, err
+			}
+			req.NodeID = &value
 		case "socks5Host":
 			var value string
 			if err := json.Unmarshal(raw, &value); err != nil {

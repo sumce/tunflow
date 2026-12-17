@@ -2,26 +2,26 @@
 #
 # TunFlow OpenWrt package definition.
 #
-# Builds the single `tunflow` binary with the WebUI embedded (`-tags embedweb`)
-# and installs the procd init script, default UCI configuration and a small
-# cleanup helper. Mihomo is deliberately NOT a package dependency: TunFlow
-# downloads, verifies and updates its own core at runtime.
+# Builds the single `tunflow` binary from the current repository checkout with
+# the WebUI embedded (`-tags embedweb`), then installs the procd init script,
+# default UCI configuration and the uninstall cleanup helper. Mihomo is
+# deliberately NOT a package dependency: TunFlow downloads, verifies and updates
+# its own core at runtime.
 #
-# The Go/Web source is pinned to the M1/MVP commit below. The prebuilt WebUI
-# archive committed in files/ is produced from the same web/ source tree; a
-# CI build refreshes it from the checked-out branch before SDK compilation.
+# The source is never downloaded from a pinned commit. Pass the checkout with
+# OpenWrt's standard USE_SOURCE_DIR variable, for example:
+#
+#   make package/tunflow/compile USE_SOURCE_DIR=/path/to/tunflow
+#
+# web/dist must already be built from the same checkout. CI builds the WebUI
+# immediately before compiling the package.
 
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=tunflow
-PKG_VERSION:=0.1.0_alpha1
+PKG_VERSION:=0.1.0_alpha2
 PKG_RELEASE:=1
-TUNFLOW_VERSION:=0.1.0-alpha.1
-
-PKG_SOURCE:=tunflow-$(PKG_VERSION).tar.gz
-PKG_SOURCE_URL:=https://codeload.github.com/sumce/tunflow/tar.gz/27f850bac89f4040afb9aa19edea392d3d9ce848?
-PKG_HASH:=442d46209e9b9ed8eb3e2c53a4558f83b602cce7705b6ecd51ed585ec59b8a68
-PKG_BUILD_DIR:=$(BUILD_DIR)/tunflow-27f850bac89f4040afb9aa19edea392d3d9ce848
+TUNFLOW_VERSION:=0.1.0-alpha.2
 
 PKG_LICENSE:=MIT
 PKG_LICENSE_FILES:=LICENSE
@@ -47,26 +47,24 @@ endef
 
 define Package/tunflow/description
   TunFlow is a single-interface TUN proxy manager for OpenWrt. It downloads,
-  verifies and runs the Mihomo core itself, manages one IPv4 TCP LAN source
-  through an authorized SOCKS5 exit, and keeps policy routing and nftables
-  rules under its own ownership. The Controller listens on loopback only.
+  verifies and runs the Mihomo core itself, manages subscriptions and
+  subscription/manual proxy nodes, and routes one IPv4 TCP LAN source through
+  the selected Mihomo node while keeping policy routing and nftables rules
+  under its own ownership. The Controller listens on loopback only.
 endef
 
 define Package/tunflow/conffiles
 /etc/config/tunflow
 endef
 
-WEB_DIST_FILE:=tunflow-web-dist-$(TUNFLOW_VERSION).tar.gz
-
 define Build/Prepare
-	$(call Build/Prepare/Default)
-	@[ -f ./files/$(WEB_DIST_FILE) ] || { \
-		echo "ERROR: ./files/$(WEB_DIST_FILE) is missing; build the WebUI and refresh the archive from the same source commit."; \
+	@[ -n "$(USE_SOURCE_DIR)" ] || { \
+		echo "ERROR: TunFlow must be built from the current checkout; pass USE_SOURCE_DIR=/path/to/tunflow."; \
 		false; \
 	}
-	gzip -dc ./files/$(WEB_DIST_FILE) | $(HOST_TAR) -C $(PKG_BUILD_DIR) $(TAR_OPTIONS)
+	$(call Build/Prepare/Default)
 	@[ -f $(PKG_BUILD_DIR)/web/dist/index.html ] || { \
-		echo "ERROR: $(WEB_DIST_FILE) did not unpack to web/dist/index.html; expected top-level web/dist/ in the archive."; \
+		echo "ERROR: $(PKG_BUILD_DIR)/web/dist/index.html is missing; build the WebUI from the same checkout first."; \
 		false; \
 	}
 endef

@@ -58,6 +58,7 @@ func sampleInterface() iface.Interface {
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 	return iface.Interface{
 		ID: "if_0123456789abcdef", Name: "lan-a", SourceIP: "192.168.1.50",
+		ExitMode:   iface.ExitModeSocks5,
 		Socks5Host: "203.0.113.10", Socks5Port: 1080,
 		Socks5Username: "user", Socks5Password: "secret", HasCredentials: true,
 		State: iface.StateStopped, CoreVersion: "v1.19.35", Device: "tf01234567",
@@ -147,5 +148,22 @@ func TestCoreRuntimeRoutes(t *testing.T) {
 		map[string]string{"Content-Type": "application/json"})
 	if rec.Code != http.StatusOK || stub.prepareVersion != "v1.19.35" {
 		t.Errorf("prepare status = %d, version = %q, body = %s", rec.Code, stub.prepareVersion, rec.Body.String())
+	}
+}
+
+func TestCreateInterfaceAcceptsNodeModeWithoutSocksFields(t *testing.T) {
+	stub := &stubInterfaces{item: sampleInterface()}
+	handler := New(Config{Interfaces: stub})
+	body := `{"name":"lan-a","sourceIp":"192.168.1.50","exitMode":"node","nodeId":"nd_hk01"}`
+	rec := doInterfaceRequest(t, handler, http.MethodPost, "/api/v1/interfaces", body,
+		map[string]string{"Content-Type": "application/json"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if stub.create.ExitMode != iface.ExitModeNode || stub.create.NodeID != "nd_hk01" {
+		t.Errorf("create request = %+v", stub.create)
+	}
+	if stub.create.Socks5Host != "" || stub.create.Socks5Port != 0 {
+		t.Errorf("node mode unexpectedly carried SOCKS5 fields: %+v", stub.create)
 	}
 }

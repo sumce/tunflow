@@ -35,6 +35,9 @@ coverage.*
 /openwrt/build_dir/
 /openwrt/staging_dir/
 /openwrt/.config*
+/.source_dir
+/.prepared*
+/.configured*
 
 # Editors and operating systems
 .idea/

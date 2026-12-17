@@ -1,19 +1,20 @@
 openapi: 3.1.0
 info:
   title: TunFlow API
-  version: 0.1.0
+  version: 0.1.0-alpha.2
   summary: TunFlow Controller API
   description: |
     Initial TunFlow Controller contract for the development baseline.
 
     The API is versioned under `/api/v1` and is served on the local loopback
-    interface by default. Authentication, subscriptions, kernel activation and
-    rollback, topology orchestration and monitoring endpoints will be added as
-    those modules are implemented. Core release resolution is available under
+    interface by default. Authentication, kernel activation and rollback,
+    topology orchestration and monitoring endpoints will be added as those
+    modules are implemented. Core release resolution is available under
     `/api/v1/core/releases/resolve`, archive download/verification under
     `/api/v1/core/downloads` and `/api/v1/core/artifacts`, runtime preparation
-    under `/api/v1/core/runtime`, and the M1 MVP interface lifecycle under
-    `/api/v1/interfaces`.
+    under `/api/v1/core/runtime`, the M1 MVP interface lifecycle under
+    `/api/v1/interfaces`, and the alpha.2 subscription/node catalog under
+    `/api/v1/subscriptions` and `/api/v1/nodes`.
   license:
     name: MIT
     url: https://opensource.org/licenses/MIT
@@ -27,6 +28,10 @@ tags:
     description: Mihomo core release metadata, archive downloads, local artifacts and prepared runtime
   - name: Interfaces
     description: M1 MVP virtual interface lifecycle, TUN/policy runtime and SOCKS5 exit
+  - name: Subscriptions
+    description: Subscription sources, manual refresh and the deduplicated node catalog
+  - name: Nodes
+    description: Aggregated subscription/manual proxy nodes and real Mihomo delay checks
 # Authentication is not part of the development baseline. The API binds to
 # loopback by default and must not be exposed to untrusted networks.
 security: []
@@ -465,9 +470,11 @@ paths:
       summary: Create the M1 MVP virtual interface
       description: |
         Creates the single supported virtual interface. A verified prepared
-        Mihomo runtime is required. SOCKS5 credentials are stored only in the
-        private SQLite database and are never returned by the API. Same-origin
-        write protection applies.
+        Mihomo runtime is required. `exitMode=socks5` (the default) needs
+        `socks5Host` and `socks5Port`; `exitMode=node` needs `nodeId` from the
+        node catalog and omits SOCKS5 fields. SOCKS5 credentials and node
+        configuration are stored only in the private SQLite database and are
+        never returned by the API. Same-origin write protection applies.
       requestBody:
         required: true
         content:
@@ -532,10 +539,12 @@ paths:
       operationId: updateInterface
       summary: Update and apply a virtual interface
       description: |
-        Updates the single interface. If it is running, the new configuration
-        is applied and the previous running configuration is restored when the
-        new engine or policy cannot be verified. Empty credential fields keep
-        the stored credentials. Same-origin write protection applies.
+        Updates the single interface. `exitMode` and `nodeId` select a SOCKS5
+        or subscription/manual node exit; omitting exitMode keeps the current
+        mode. If it is running, the new configuration is applied and the
+        previous running configuration is restored when the new engine or
+        policy cannot be verified. Empty credential fields keep the stored
+        credentials. Same-origin write protection applies.
       parameters:
         - $ref: "#/components/parameters/InterfaceId"
       requestBody:
@@ -604,11 +613,11 @@ paths:
       operationId: startInterface
       summary: Start the interface TUN and policy routing
       description: |
-        Starts the Shared Engine TUN Listener, installs the TunFlow-only nftables
-        selection and fwmark rule, and verifies the TUN and policy route before
-        reporting `running`. Only IPv4 TCP from the selected source enters the
-        exit; DNS, UDP and IPv6 keep the original path. Same-origin write
-        protection applies.
+        Starts the Shared Engine TUN Listener with the selected SOCKS5 or node
+        exit, installs the TunFlow-only nftables selection and fwmark rule, and
+        verifies the TUN and policy route before reporting `running`. Only IPv4
+        TCP from the selected source enters the exit; DNS, UDP and IPv6 keep
+        the original path. Same-origin write protection applies.
       parameters:
         - $ref: "#/components/parameters/InterfaceId"
       responses:
@@ -675,6 +684,385 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/subscriptions:
+    get:
+      tags:
+        - Subscriptions
+      operationId: listSubscriptions
+      summary: List subscription sources and their import status
+      responses:
+        "200":
+          description: Subscription sources, oldest first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriptionList"
+        "500":
+          description: Unexpected internal error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      tags:
+        - Subscriptions
+      operationId: createSubscription
+      summary: Create a subscription source and attempt its initial import
+      description: |
+        Stores a URL or local YAML source and immediately attempts an initial
+        import. The Controller returns 201 after the source row is created even
+        when that initial fetch or parse fails: the returned `status` is then
+        `error`, `lastError` explains the safe failure class, and no previous
+        nodes are removed. Only the top-level `proxies` list is parsed; rules,
+        DNS, TUN and other system settings in the YAML are ignored. Raw URLs,
+        local YAML content and node credentials are never returned. Same-origin
+        write protection applies.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SubscriptionCreateRequest"
+      responses:
+        "201":
+          description: Subscription source stored; see status for the initial import result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Subscription"
+        "400":
+          description: Invalid source, name, kind or JSON body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Untrusted write request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Unexpected internal error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/subscriptions/{id}:
+    get:
+      tags:
+        - Subscriptions
+      operationId: getSubscription
+      summary: Get one subscription source
+      parameters:
+        - $ref: "#/components/parameters/SubscriptionId"
+      responses:
+        "200":
+          description: Subscription source
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Subscription"
+        "404":
+          description: Subscription not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      tags:
+        - Subscriptions
+      operationId: updateSubscription
+      summary: Rename a subscription or replace its secret source
+      description: |
+        Omitted fields stay unchanged. `kind` cannot be changed. Replacing a
+        URL source with `url` or a local source with `content` triggers a
+        transactional refresh; a failed refresh is recorded in `status` and
+        `lastError`, returns 200, and leaves the previous nodes in place.
+        Raw URLs and local YAML are never returned. Same-origin write
+        protection applies.
+      parameters:
+        - $ref: "#/components/parameters/SubscriptionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SubscriptionUpdateRequest"
+      responses:
+        "200":
+          description: Updated subscription (status may be error while old nodes remain)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Subscription"
+        "400":
+          description: Invalid request or source
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Untrusted write request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Subscription not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Unexpected internal error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      tags:
+        - Subscriptions
+      operationId: deleteSubscription
+      summary: Delete a subscription and its now-unused nodes
+      parameters:
+        - $ref: "#/components/parameters/SubscriptionId"
+      responses:
+        "204":
+          description: Subscription removed
+        "403":
+          description: Untrusted write request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Subscription not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: A node that would be removed is selected by the interface
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/subscriptions/{id}/refresh:
+    post:
+      tags:
+        - Subscriptions
+      operationId: refreshSubscription
+      summary: Fetch and atomically apply the subscription's current node set
+      description: |
+        Fetches HTTPS sources or re-parses stored local YAML, validates and
+        deduplicates nodes, then replaces only this subscription's source rows
+        in one transaction. A fetch or parse failure returns
+        `502 subscription_refresh_failed`, preserves the previously valid
+        nodes, and records `status=error` with a redacted `lastError`. Nodes
+        selected by an interface are retained even if a refresh removes their
+        source. Same-origin write protection applies.
+      parameters:
+        - $ref: "#/components/parameters/SubscriptionId"
+      responses:
+        "200":
+          description: Refresh completed and nodes were replaced
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Subscription"
+        "403":
+          description: Untrusted write request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Subscription not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: Source fetch or YAML parse failed; previous nodes were retained
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Unexpected internal error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/nodes:
+    get:
+      tags:
+        - Nodes
+      operationId: listNodes
+      summary: List deduplicated subscription and manual nodes
+      description: |
+        Returns each node once with all of its known sources. Protocol
+        configuration, credentials and subscription raw URLs are never
+        returned. A detached node has no remaining source but is retained
+        because the interface still references it.
+      responses:
+        "200":
+          description: Aggregated node catalog
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeList"
+        "500":
+          description: Unexpected internal error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      tags:
+        - Nodes
+      operationId: createNode
+      summary: Add a manual node or attach a manual source to an existing node
+      description: |
+        The `config` object holds protocol-specific Mihomo proxy fields (for
+        example cipher/password for ss or uuid/network options for vmess).
+        It must not override name/type/server/port. Nodes are deduplicated by
+        configuration excluding the display name. Protocol credentials are
+        never echoed. Returns 201 for a new node and 200 when an existing node
+        received a manual source. Same-origin write protection applies.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NodeRequest"
+      responses:
+        "200":
+          description: Existing deduplicated node received a manual source
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+        "201":
+          description: Node created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+        "400":
+          description: Invalid node fields, unsupported config or malformed JSON
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Untrusted write request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Unexpected internal error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/nodes/{id}:
+    get:
+      tags:
+        - Nodes
+      operationId: getNode
+      summary: Get one node with its sources
+      parameters:
+        - $ref: "#/components/parameters/NodeId"
+      responses:
+        "200":
+          description: Node
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+        "404":
+          description: Node not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      tags:
+        - Nodes
+      operationId: deleteNode
+      summary: Remove a purely manual, unreferenced node
+      parameters:
+        - $ref: "#/components/parameters/NodeId"
+      responses:
+        "204":
+          description: Manual node removed
+        "403":
+          description: Untrusted write request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Node not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Node is selected by the interface or managed by a subscription
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/nodes/{id}/delay:
+    post:
+      tags:
+        - Nodes
+      operationId: testNodeDelay
+      summary: Run a real Mihomo proxy delay check for one node
+      description: |
+        Prepares a verified core if necessary, starts a short-lived probe
+        engine with only this node, no TUN listener and loopback controller
+        only, asks Mihomo for the proxy delay, and removes the probe runtime
+        directory. The result is not persisted. A missing verified core returns
+        409 `core_not_prepared`; probe failures return 502 `delay_failed`.
+        Same-origin write protection applies.
+      parameters:
+        - $ref: "#/components/parameters/NodeId"
+      responses:
+        "200":
+          description: Delay check result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeDelay"
+        "403":
+          description: Untrusted write request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Node not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: No verified Mihomo core archive is available
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: Mihomo probe failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 components:
   parameters:
     InterfaceId:
@@ -682,6 +1070,22 @@ components:
       in: path
       required: true
       description: Interface identifier
+      schema:
+        type: string
+        minLength: 1
+    SubscriptionId:
+      name: id
+      in: path
+      required: true
+      description: Subscription identifier
+      schema:
+        type: string
+        minLength: 1
+    NodeId:
+      name: id
+      in: path
+      required: true
+      description: Node identifier
       schema:
         type: string
         minLength: 1
@@ -1003,6 +1407,9 @@ components:
         - id
         - name
         - sourceIp
+        - exitMode
+        - nodeId
+        - nodeName
         - socks5Host
         - socks5Port
         - hasCredentials
@@ -1020,11 +1427,22 @@ components:
         sourceIp:
           type: string
           format: ipv4
+        exitMode:
+          type: string
+          enum:
+            - socks5
+            - node
+        nodeId:
+          type: string
+          description: Selected deduplicated node; empty in socks5 mode
+        nodeName:
+          type: string
+          description: Display name of the selected node; empty in socks5 mode
         socks5Host:
           type: string
         socks5Port:
           type: integer
-          minimum: 1
+          minimum: 0
           maximum: 65535
         hasCredentials:
           type: boolean
@@ -1058,20 +1476,32 @@ components:
       required:
         - name
         - sourceIp
-        - socks5Host
-        - socks5Port
       properties:
         name:
           type: string
         sourceIp:
           type: string
           format: ipv4
+        exitMode:
+          type: string
+          enum:
+            - socks5
+            - node
+          description: >
+            Create defaults to socks5. Update without this field keeps the
+            current mode. In node mode nodeId is required and socks5 fields are
+            not used. In socks5 mode socks5Host and socks5Port are required.
+        nodeId:
+          type: string
+          description: Selected node; required for node mode
         socks5Host:
           type: string
+          description: Required in socks5 mode; ignored in node mode
         socks5Port:
           type: integer
           minimum: 1
           maximum: 65535
+          description: Required in socks5 mode; ignored in node mode
         socks5Username:
           type: string
           description: Optional; omitted or empty keeps existing credentials on update
@@ -1080,6 +1510,228 @@ components:
           format: password
           writeOnly: true
           description: Optional; never returned by the API
+    SubscriptionKind:
+      type: string
+      enum:
+        - url
+        - yaml
+    SubscriptionStatus:
+      type: string
+      enum:
+        - never
+        - ok
+        - error
+    Subscription:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - kind
+        - sourceHost
+        - status
+        - lastError
+        - lastAttemptAt
+        - lastSuccessAt
+        - nodeCount
+        - skippedCount
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        kind:
+          $ref: "#/components/schemas/SubscriptionKind"
+        sourceHost:
+          type: string
+          description: Host-only preview for URL sources (never path, query or userinfo); empty for local YAML
+        status:
+          $ref: "#/components/schemas/SubscriptionStatus"
+        lastError:
+          type: string
+          description: Redacted, safe failure class; empty after a successful refresh
+        lastAttemptAt:
+          type: string
+          description: RFC3339 time of the latest refresh attempt, or empty before any attempt
+        lastSuccessAt:
+          type: string
+          description: RFC3339 time of the last successful import, or empty if none
+        nodeCount:
+          type: integer
+          minimum: 0
+          description: Number of distinct nodes attributed to this subscription
+        skippedCount:
+          type: integer
+          minimum: 0
+          description: Proxy entries skipped during the last successful parse
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    SubscriptionList:
+      type: object
+      additionalProperties: false
+      required:
+        - subscriptions
+      properties:
+        subscriptions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Subscription"
+    SubscriptionCreateRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - kind
+      properties:
+        name:
+          type: string
+        kind:
+          $ref: "#/components/schemas/SubscriptionKind"
+        url:
+          type: string
+          format: uri
+          writeOnly: true
+          description: Required for url kind; https only; never returned
+        content:
+          type: string
+          writeOnly: true
+          description: Required for yaml kind; only top-level proxies are imported; never returned
+    SubscriptionUpdateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        url:
+          type: string
+          format: uri
+          writeOnly: true
+          description: Replacement HTTPS URL; only valid for a url subscription
+        content:
+          type: string
+          writeOnly: true
+          description: Replacement YAML; only valid for a yaml subscription
+    NodeSource:
+      type: object
+      additionalProperties: false
+      required:
+        - kind
+        - subscriptionId
+        - subscriptionName
+        - originName
+      properties:
+        kind:
+          type: string
+          enum:
+            - subscription
+            - manual
+        subscriptionId:
+          type: string
+          description: Empty for a manual source
+        subscriptionName:
+          type: string
+          description: Empty for a manual source
+        originName:
+          type: string
+          description: Node name used by this source
+    Node:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - type
+        - server
+        - port
+        - sources
+        - manual
+        - detached
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        type:
+          type: string
+          description: Mihomo proxy type, such as ss, vmess, vless, trojan, hysteria2, tuic, socks5 or http
+        server:
+          type: string
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        sources:
+          type: array
+          items:
+            $ref: "#/components/schemas/NodeSource"
+        manual:
+          type: boolean
+        detached:
+          type: boolean
+          description: No source remains, but the node is retained because the interface uses it
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    NodeList:
+      type: object
+      additionalProperties: false
+      required:
+        - nodes
+      properties:
+        nodes:
+          type: array
+          items:
+            $ref: "#/components/schemas/Node"
+    NodeRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - type
+        - server
+        - port
+      properties:
+        name:
+          type: string
+        type:
+          type: string
+        server:
+          type: string
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        config:
+          type: object
+          additionalProperties: true
+          description: Protocol-specific Mihomo proxy fields (credentials included); must not override name/type/server/port
+    NodeDelay:
+      type: object
+      additionalProperties: false
+      required:
+        - nodeId
+        - delayMs
+        - testedAt
+      properties:
+        nodeId:
+          type: string
+        delayMs:
+          type: integer
+          minimum: 0
+        testedAt:
+          type: string
+          format: date-time
     ErrorResponse:
       type: object
       additionalProperties: false
@@ -1095,6 +1747,9 @@ components:
             `upstream_error`, `invalid_metadata`, `upstream_timeout`,
             `download_busy`, `download_not_found`, `forbidden`,
             `interface_not_found`, `interface_exists`, `core_not_prepared`,
+            `subscription_not_found`, `subscription_in_use`,
+            `subscription_refresh_failed`, `node_not_found`, `node_in_use`,
+            `node_managed`, `delay_failed`,
             `internal_error`, `not_found` and `method_not_allowed`.
         message:
           type: string

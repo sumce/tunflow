@@ -1,0 +1,110 @@
+//go:build linux
+
+package iface
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"syscall"
+	"time"
+)
+
+type linuxDelayBackend struct{}
+
+func newPlatformDelayBackend() DelayBackend { return linuxDelayBackend{} }
+
+func (linuxDelayBackend) ProbeNode(ctx context.Context, spec DelaySpec) (int, error) {
+	logFile, err := os.OpenFile(spec.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return 0, fmt.Errorf("open probe log")
+	}
+	cmd := exec.Command(spec.BinaryPath, "-d", spec.RuntimeDir, "-f", spec.ConfigPath)
+	cmd.Dir = spec.RuntimeDir
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
+	if err := cmd.Start(); err != nil {
+		_ = logFile.Close()
+		return 0, fmt.Errorf("start probe engine")
+	}
+	_ = logFile.Close()
+	handle := &processHandle{cmd: cmd, done: make(chan struct{})}
+	go func() {
+		handle.err = cmd.Wait()
+		close(handle.done)
+	}()
+	defer (linuxBackend{}).stopProcess(handle)
+
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", spec.ControlPort)
+	transport := &http.Transport{Proxy: nil}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
+	if err := waitForDelayAPI(ctx, handle, client, baseURL, spec.Secret); err != nil {
+		return 0, err
+	}
+
+	delayCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	endpoint := fmt.Sprintf("%s/proxies/%s/delay?timeout=5000&url=%s",
+		baseURL, url.PathEscape(spec.ProxyName), url.QueryEscape(delayTargetURL))
+	request, err := http.NewRequestWithContext(delayCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return 0, fmt.Errorf("build delay request")
+	}
+	request.Header.Set("Authorization", "Bearer "+spec.Secret)
+	response, err := client.Do(request)
+	if err != nil {
+		return 0, fmt.Errorf("delay request failed")
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+		return 0, fmt.Errorf("delay check returned HTTP %d", response.StatusCode)
+	}
+	var payload struct {
+		Delay int `json:"delay"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&payload); err != nil {
+		return 0, fmt.Errorf("invalid delay response")
+	}
+	if payload.Delay < 0 {
+		return 0, errors.New("invalid delay result")
+	}
+	return payload.Delay, nil
+}
+
+func waitForDelayAPI(ctx context.Context, handle *processHandle, client *http.Client, baseURL, secret string) error {
+	readyCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		request, err := http.NewRequestWithContext(readyCtx, http.MethodGet, baseURL+"/version", nil)
+		if err != nil {
+			return fmt.Errorf("build probe readiness request")
+		}
+		request.Header.Set("Authorization", "Bearer "+secret)
+		response, err := client.Do(request)
+		if err == nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+			_ = response.Body.Close()
+			if response.StatusCode == http.StatusOK {
+				return nil
+			}
+		}
+		select {
+		case <-readyCtx.Done():
+			return fmt.Errorf("probe engine did not become ready")
+		case <-handle.Done():
+			return fmt.Errorf("probe engine exited before becoming ready")
+		case <-ticker.C:
+		}
+	}
+}

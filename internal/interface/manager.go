@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sumce/tunflow/internal/core"
+	"github.com/sumce/tunflow/internal/subscription"
 )
 
 const (
@@ -34,6 +35,8 @@ type Options struct {
 	RuntimeDir string
 	Artifacts  ArtifactSource
 	Backend    Backend
+	Nodes      NodeProvider
+	Delay      DelayBackend
 	Now        func() time.Time
 	// PolicyCheckInterval controls how often a running interface's TUN and
 	// policy are re-verified. Zero uses 2s.
@@ -49,6 +52,8 @@ type Manager struct {
 	runtimeDir          string
 	artifacts           ArtifactSource
 	backend             Backend
+	nodes               NodeProvider
+	delay               DelayBackend
 	now                 func() time.Time
 	policyCheckInterval time.Duration
 
@@ -95,6 +100,10 @@ func NewManager(opts Options) (*Manager, error) {
 	if backend == nil {
 		backend = newPlatformBackend()
 	}
+	delay := opts.Delay
+	if delay == nil {
+		delay = newPlatformDelayBackend()
+	}
 	now := opts.Now
 	if now == nil {
 		now = time.Now
@@ -109,6 +118,8 @@ func NewManager(opts Options) (*Manager, error) {
 		runtimeDir:          filepath.Clean(runtimeDir),
 		artifacts:           opts.Artifacts,
 		backend:             backend,
+		nodes:               opts.Nodes,
+		delay:               delay,
 		now:                 now,
 		policyCheckInterval: policyCheckInterval,
 		runtime:             make(map[string]*runtimeInstance),
@@ -116,7 +127,7 @@ func NewManager(opts Options) (*Manager, error) {
 }
 
 func (m *Manager) List(ctx context.Context) ([]Interface, error) {
-	rows, err := m.db.QueryContext(ctx, `SELECT id, name, source_ip, socks5_host, socks5_port,
+	rows, err := m.db.QueryContext(ctx, `SELECT id, name, source_ip, exit_mode, node_id, socks5_host, socks5_port,
 		socks5_username, socks5_password, state, last_error, core_version, device, created_at, updated_at
 		FROM interfaces ORDER BY created_at ASC, id ASC`)
 	if err != nil {
@@ -134,6 +145,9 @@ func (m *Manager) List(ctx context.Context) ([]Interface, error) {
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("interface: list: %w", err)
 	}
+	if err := m.decorateNodeNames(ctx, result); err != nil {
+		return nil, err
+	}
 	return result, nil
 }
 
@@ -145,11 +159,15 @@ func (m *Manager) Get(ctx context.Context, id string) (Interface, bool, error) {
 	if err != nil {
 		return Interface{}, false, err
 	}
-	return item, true, nil
+	items := []Interface{item}
+	if err := m.decorateNodeNames(ctx, items); err != nil {
+		return Interface{}, false, err
+	}
+	return items[0], true, nil
 }
 
 func (m *Manager) get(ctx context.Context, id string) (Interface, error) {
-	row := m.db.QueryRowContext(ctx, `SELECT id, name, source_ip, socks5_host, socks5_port,
+	row := m.db.QueryRowContext(ctx, `SELECT id, name, source_ip, exit_mode, node_id, socks5_host, socks5_port,
 		socks5_username, socks5_password, state, last_error, core_version, device, created_at, updated_at
 		FROM interfaces WHERE id = ?`, id)
 	item, err := scanInterface(row)
@@ -159,13 +177,53 @@ func (m *Manager) get(ctx context.Context, id string) (Interface, error) {
 	return item, nil
 }
 
+// requireNode resolves the selected node before an interface mutation. The
+// subscription package owns deduplication and reference protection; the
+// manager only needs to prove the node exists before storing its ID.
+func (m *Manager) requireNode(ctx context.Context, id string) (subscription.Node, error) {
+	if m.nodes == nil {
+		return subscription.Node{}, invalid("node provider is unavailable")
+	}
+	node, ok, err := m.nodes.GetNode(ctx, id)
+	if err != nil {
+		return subscription.Node{}, fmt.Errorf("%w: resolve selected node: %v", ErrBackend, err)
+	}
+	if !ok {
+		return subscription.Node{}, invalid("selected node does not exist")
+	}
+	return node, nil
+}
+
+// decorateNodeNames adds the display name used by list/detail responses. The
+// name is deliberately not persisted: the node remains the single source of
+// truth for its label.
+func (m *Manager) decorateNodeNames(ctx context.Context, items []Interface) error {
+	if m.nodes == nil {
+		return nil
+	}
+	for i := range items {
+		if items[i].ExitMode != ExitModeNode || items[i].NodeID == "" {
+			continue
+		}
+		node, ok, err := m.nodes.GetNode(ctx, items[i].NodeID)
+		if err != nil {
+			return fmt.Errorf("interface: resolve node name: %w", err)
+		}
+		if ok {
+			items[i].NodeName = node.Name
+		}
+	}
+	return nil
+}
+
 func scanInterface(scanner interface{ Scan(...any) error }) (Interface, error) {
 	var (
 		item                 Interface
 		createdAt, updatedAt string
 	)
-	if err := scanner.Scan(&item.ID, &item.Name, &item.SourceIP, &item.Socks5Host, &item.Socks5Port,
-		&item.Socks5Username, &item.Socks5Password, &item.State, &item.LastError,
+	if err := scanner.Scan(&item.ID, &item.Name, &item.SourceIP, &item.ExitMode, &item.NodeID,
+		&item.Socks5Host, &item.Socks5Port, &item.Socks5Username, &item.Socks5Password,
+		&item.State, &item.LastError,
 		&item.CoreVersion, &item.Device, &createdAt, &updatedAt); err != nil {
 		return Interface{}, err
 	}
@@ -197,6 +255,13 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Interface, err
 	if count > 0 {
 		return Interface{}, ErrExists
 	}
+	var selectedNode subscription.Node
+	if normalized.ExitMode == ExitModeNode {
+		selectedNode, err = m.requireNode(ctx, normalized.NodeID)
+		if err != nil {
+			return Interface{}, err
+		}
+	}
 	version, err := m.preparedCoreLocked(ctx)
 	if err != nil {
 		return Interface{}, err
@@ -211,6 +276,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Interface, err
 	now := m.now().UTC()
 	item := Interface{
 		ID: id, Name: normalized.Name, SourceIP: normalized.SourceIP,
+		ExitMode: normalized.ExitMode, NodeID: normalized.NodeID, NodeName: selectedNode.Name,
 		Socks5Host: normalized.Socks5Host, Socks5Port: normalized.Socks5Port,
 		Socks5Username: normalized.Socks5Username, Socks5Password: normalized.Socks5Password,
 		HasCredentials: normalized.Socks5Username != "" || normalized.Socks5Password != "",
@@ -224,10 +290,11 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Interface, err
 }
 
 func (m *Manager) insertLocked(ctx context.Context, item Interface) error {
-	_, err := m.db.ExecContext(ctx, `INSERT INTO interfaces (id, name, source_ip, socks5_host, socks5_port,
+	_, err := m.db.ExecContext(ctx, `INSERT INTO interfaces (id, name, source_ip, exit_mode, node_id,
+		socks5_host, socks5_port,
 		socks5_username, socks5_password, state, last_error, core_version, device, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		item.ID, item.Name, item.SourceIP, item.Socks5Host, item.Socks5Port,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		item.ID, item.Name, item.SourceIP, item.ExitMode, item.NodeID, item.Socks5Host, item.Socks5Port,
 		item.Socks5Username, item.Socks5Password, item.State, item.LastError,
 		item.CoreVersion, item.Device, item.CreatedAt.UTC().Format(timestampLayout),
 		item.UpdatedAt.UTC().Format(timestampLayout))
@@ -273,7 +340,7 @@ func (m *Manager) startLocked(ctx context.Context, item Interface) (Interface, e
 	if err := m.ensureRuntimeLocked(ctx, version); err != nil {
 		return Interface{}, err
 	}
-	spec, err := m.buildSpec(item, version)
+	spec, err := m.buildSpec(ctx, item, version)
 	if err != nil {
 		return Interface{}, err
 	}
@@ -414,6 +481,16 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (Int
 	next := old
 	next.Name = normalized.Name
 	next.SourceIP = normalized.SourceIP
+	next.ExitMode = normalized.ExitMode
+	next.NodeID = normalized.NodeID
+	next.NodeName = ""
+	if next.ExitMode == ExitModeNode {
+		selectedNode, err := m.requireNode(ctx, next.NodeID)
+		if err != nil {
+			return Interface{}, err
+		}
+		next.NodeName = selectedNode.Name
+	}
 	next.Socks5Host = normalized.Socks5Host
 	next.Socks5Port = normalized.Socks5Port
 	next.Socks5Username = normalized.Socks5Username
@@ -458,10 +535,11 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (Int
 }
 
 func (m *Manager) updateLocked(ctx context.Context, item Interface) error {
-	_, err := m.db.ExecContext(ctx, `UPDATE interfaces SET name=?, source_ip=?, socks5_host=?, socks5_port=?,
+	_, err := m.db.ExecContext(ctx, `UPDATE interfaces SET name=?, source_ip=?, exit_mode=?, node_id=?,
+		socks5_host=?, socks5_port=?,
 		socks5_username=?, socks5_password=?, state=?, last_error=?, core_version=?, device=?, updated_at=?
 		WHERE id=?`,
-		item.Name, item.SourceIP, item.Socks5Host, item.Socks5Port,
+		item.Name, item.SourceIP, item.ExitMode, item.NodeID, item.Socks5Host, item.Socks5Port,
 		item.Socks5Username, item.Socks5Password, item.State, item.LastError,
 		item.CoreVersion, item.Device, item.UpdatedAt.UTC().Format(timestampLayout), item.ID)
 	if err != nil {
@@ -490,7 +568,7 @@ func (m *Manager) Restore(ctx context.Context) error {
 }
 
 func (m *Manager) listLocked(ctx context.Context) ([]Interface, error) {
-	rows, err := m.db.QueryContext(ctx, `SELECT id, name, source_ip, socks5_host, socks5_port,
+	rows, err := m.db.QueryContext(ctx, `SELECT id, name, source_ip, exit_mode, node_id, socks5_host, socks5_port,
 		socks5_username, socks5_password, state, last_error, core_version, device, created_at, updated_at
 		FROM interfaces ORDER BY created_at ASC, id ASC`)
 	if err != nil {
@@ -829,17 +907,35 @@ func (m *Manager) interfaceRuntimeDir(id string) string {
 	return filepath.Join(m.runtimeDir, "interfaces", id)
 }
 
-func (m *Manager) buildSpec(item Interface, version string) (EngineSpec, error) {
+func (m *Manager) buildSpec(ctx context.Context, item Interface, version string) (EngineSpec, error) {
 	if err := os.MkdirAll(m.interfaceRuntimeDir(item.ID), 0o700); err != nil {
 		return EngineSpec{}, fmt.Errorf("%w: create interface runtime directory: %v", ErrBackend, err)
 	}
-	excludes, err := collectExcludeCIDRs(item.SourceIP, item.Socks5Host)
+	host := item.Socks5Host
+	var (
+		nodeID     string
+		nodeConfig map[string]any
+	)
+	if item.ExitMode == ExitModeNode {
+		node, err := m.requireNode(ctx, item.NodeID)
+		if err != nil {
+			return EngineSpec{}, err
+		}
+		nodeID = node.ID
+		host = node.Server
+		nodeConfig = make(map[string]any, len(node.Config))
+		for key, value := range node.Config {
+			nodeConfig[key] = value
+		}
+	}
+	excludes, err := collectExcludeCIDRs(item.SourceIP, host)
 	if err != nil {
 		return EngineSpec{}, err
 	}
 	dir := m.interfaceRuntimeDir(item.ID)
 	spec := EngineSpec{
 		InterfaceID: item.ID, Name: item.Name, Device: item.Device,
+		ExitMode: item.ExitMode, NodeID: nodeID, NodeConfig: nodeConfig,
 		SourceIP: item.SourceIP, Socks5Host: item.Socks5Host, Socks5Port: item.Socks5Port,
 		Username: item.Socks5Username, Password: item.Socks5Password,
 		CoreVersion: version, BinaryPath: m.coreBinaryPath(version),
@@ -860,6 +956,7 @@ func (m *Manager) specForRecord(item Interface) EngineSpec {
 	dir := m.interfaceRuntimeDir(item.ID)
 	return EngineSpec{
 		InterfaceID: item.ID, Name: item.Name, Device: item.Device,
+		ExitMode: item.ExitMode, NodeID: item.NodeID,
 		SourceIP: item.SourceIP, Socks5Host: item.Socks5Host, Socks5Port: item.Socks5Port,
 		Username: item.Socks5Username, Password: item.Socks5Password,
 		CoreVersion: version, BinaryPath: m.coreBinaryPath(version),

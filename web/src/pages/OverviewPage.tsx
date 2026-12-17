@@ -43,7 +43,7 @@ const MODULES: readonly ModuleCardConfig[] = [
     icon: Network,
     titleKey: 'module.interfaces.title',
     descriptionKey: 'module.interfaces.description',
-    status: 'planned',
+    status: 'ready',
     tone: 'accent',
   },
   {
@@ -51,7 +51,7 @@ const MODULES: readonly ModuleCardConfig[] = [
     icon: Rss,
     titleKey: 'module.subscriptions.title',
     descriptionKey: 'module.subscriptions.description',
-    status: 'planned',
+    status: 'ready',
     tone: 'accent',
   },
   {
@@ -59,7 +59,7 @@ const MODULES: readonly ModuleCardConfig[] = [
     icon: Waypoints,
     titleKey: 'module.nodes.title',
     descriptionKey: 'module.nodes.description',
-    status: 'planned',
+    status: 'ready',
     tone: 'accent',
   },
   {

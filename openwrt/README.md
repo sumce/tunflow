@@ -9,7 +9,7 @@
 从 PR 的 GitHub Actions Artifact 下载 `tunflow-openwrt-x86_64-apk`（压缩包内包含 `.apk` 与 `sha256sums`），在路由器上安装：
 
 ```sh
-scp tunflow-0.1.0_alpha.1-r1.apk root@<router>:/tmp/
+scp tunflow-0.1.0_alpha1-r1.apk root@<router>:/tmp/
 ssh root@<router>
 apk update
 apk add --allow-untrusted /tmp/tunflow-*.apk

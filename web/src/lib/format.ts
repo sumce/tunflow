@@ -10,3 +10,16 @@ export function formatDateTime(value: number | string, locale: string): string {
   }
   return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' }).format(date)
 }
+
+/** Format a positive byte count using binary units. */
+export function formatBytes(bytes: number, locale: string): string {
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB']
+  let unit = 0
+  let size = bytes
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024
+    unit++
+  }
+  const value = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(size)
+  return `${value} ${units[unit]}`
+}

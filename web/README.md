@@ -2,7 +2,7 @@
 
 TunFlow 的 Web 管理界面：面向 OpenWrt 的多虚拟接口代理管理与网络编排平台的控制台。本目录是独立的 Vite 前端工程，构建产物位于 `web/dist`，由 Go Controller 通过 `embed` 嵌入为单二进制静态资源。
 
-> 当前阶段：**开发基线 v0.1（M0）**。WebUI 骨架、主题/语言偏好与 Controller 健康检查已可用；虚拟接口、订阅、节点与策略、监控诊断均为明确标注的“规划中”占位页；网络编排页只包含明确标注的静态架构示意图。界面**不展示任何模拟的接口、订阅、节点或流量数据**。
+> 当前阶段：**M1.1-A 前端**。WebUI 支持主题和语言偏好、Controller 健康检查，以及通过 Controller 手动查询 Mihomo 发布信息。虚拟接口、订阅、节点与策略、监控诊断均为明确标注的“规划中”占位页；网络编排页只包含明确标注的静态架构示意图。界面**不展示任何模拟的接口、订阅、节点或流量数据**。
 
 ## 技术栈
 
@@ -42,6 +42,7 @@ npm.cmd run dev
 | `npm.cmd run dev` | 启动 Vite 开发服务器（5173，`/api` 代理到 `127.0.0.1:8080`，已开启 WS 代理） |
 | `npm.cmd run build` | `tsc -b && vite build`，类型检查并输出 `web/dist` |
 | `npm.cmd run lint` | 使用 `oxlint` 检查（等价 ESLint 的轻量 lint 配置，见 `.oxlintrc.json`） |
+| `npm.cmd test` | 使用 Node.js 内置测试运行器离线验证版本查询客户端和文件大小格式化 |
 | `npm.cmd run typecheck` | 仅执行 `tsc -b` 类型检查 |
 | `npm.cmd run preview` | 预览 `web/dist`（4173，同样代理 `/api`，支持 SPA 路由回退） |
 
@@ -55,10 +56,11 @@ npm.cmd run dev
 | `/nodes` | 节点与策略 | 规划中：同上 |
 | `/topology` | 网络编排 | **示意预览**：明确标注的 React Flow 静态架构示意图（非真实拓扑） |
 | `/diagnostics` | 监控诊断 | 规划中：同上 |
+| `/cores` | 内核管理 | 手动查询 Linux 发布版本、文件信息和 SHA-256，需要 Controller 支持版本查询接口 |
 | `/settings` | 设置 | **可用**：主题（浅色/深色/跟随系统）、语言（简体中文/English）、版本与项目信息 |
 | `*` | 404 | 未匹配路径提示，可返回概览 |
 
-导航分组：工作台（概览）、网络（虚拟接口、订阅、节点与策略、网络编排）、运维（监控诊断、设置）。桌面端为固定侧边栏，移动端为 Radix Dialog 抽屉（焦点陷阱、Esc 关闭、点击链接后自动关闭）。
+导航分组：工作台（概览）、网络（虚拟接口、订阅、节点与策略、网络编排）、运维（监控诊断、内核管理、设置）。桌面端为固定侧边栏，移动端为 Radix Dialog 抽屉（焦点陷阱、Esc 关闭、点击链接后自动关闭）。
 
 ## 目录结构
 
@@ -74,10 +76,11 @@ web/
 │   ├── i18n/                    # 轻量词典（zh-CN 默认 / en-US），键类型由 zh-CN 约束
 │   ├── lib/                     # api、主题、导航、格式化、健康状态映射等纯逻辑
 │   ├── store/                   # Zustand：preferences（持久化）、health（运行时）
-│   ├── hooks/                   # useTheme、useHealthPolling、useDocumentMeta、useMediaQuery
+│   ├── hooks/                   # 主题、健康轮询、页面标题、媒体查询与内核版本查询
 │   ├── components/
 │   │   ├── layout/              # AppShell、Sidebar、MobileNav、Topbar、菜单、BrandMark
 │   │   ├── ui/                  # Button、Badge、IconTile、Panel、PageHeader
+│   │   ├── cores/               # 发布信息、查询状态与 SHA-256 复制
 │   │   ├── health/              # ControllerHealthCard、ControllerStatusBadge
 │   │   ├── topology/            # SchematicFlow（React Flow 自定义节点与静态边）
 │   │   └── pages/               # PlannedModulePage（规划中模块的诚实占位模板）
@@ -105,6 +108,13 @@ web/
 - 状态语义：仅当 HTTP 成功、响应结构合法、`name === "tunflow"` 且 `status === "ok"` 时显示**在线**；`status` 为其他值显示离线并提示“非健康状态”；HTTP 错误、超时、网络错误、响应非法分别显示对应的本地化错误说明；首次请求完成前显示**连接中**。字段缺失时元数据展示 `—`，不会编造版本或时间。
 - 轮询：进入页面时立即检查，之后每 15 秒检查一次（仅在页面可见时），页面重新可见或网络恢复（`online` 事件）时也会刷新；概览卡片提供“重新检查”。
 - 状态保存在 `src/store/health.ts`，由顶栏状态胶囊、概览健康卡片和设置页共享；请求竞态通过递增序号与 `AbortController` 处理。
+
+### 内核管理
+
+- 选择查询目标（默认 `amd64`，可切换到 `arm64`），不会自动检测设备架构。只有提交表单才会请求 `GET /api/v1/core/releases/resolve`。最新稳定版只传 `arch`，指定版本额外传 `version`（如 `v1.2.3`）。
+- 客户端设置 15 秒超时。修改条件或离开页面会取消请求，旧响应无法覆盖新结果。该请求与 Controller 健康轮询相互独立。
+- 展示通过结构和查询条件校验的发布信息。SHA-256 来自发布元数据，可复制或手动选择。这里不下载或校验文件，也不判断本地安装版本及运行状态。
+- 旧版 Controller 的 `404 not_found` 会显示“接口尚未就绪”。`404 release_not_found` 代表未找到对应版本。页面仅显示本地化错误提示。
 
 ### 网络编排（示意图）
 
@@ -138,7 +148,7 @@ go build -tags embedweb -o bin/tunflow ./cmd/tunflow
 
 ## 验证记录
 
-以下为本次基线搭建时在 `web/` 下执行并通过的验证：
+以下为 M0 基线搭建时在 `web/` 下执行并通过的验证：
 
 | 命令 / 检查 | 结果 |
 | --- | --- |
@@ -154,7 +164,7 @@ go build -tags embedweb -o bin/tunflow ./cmd/tunflow
 ## 已知事项与后续
 
 - 认证、CSRF 与 LAN 暴露防护由 Controller/反向代理负责（见 `docs/architecture.md` 安全模型）；WebUI 当前不包含登录态。
-- 除概览健康检查外，其余业务 API 尚未由 Controller 提供；对应页面保持“规划中”并仅展示计划能力，待 API 与 OpenAPI 契约就绪后接入真实数据。
+- 内核管理仅支持查询。下载、安装、切换与回滚尚未开放。
 - 真实拓扑数据、监控指标与 ECharts 图表将在 M2/M4 阶段接入；当前路由与模块入口已预留。
 - 主题/语言偏好仅保存在当前浏览器 `localStorage`，不会同步到 Controller（M0 范围）。
 - 依赖版本以 `web/package-lock.json` 为准；升级主版本（尤其是 TypeScript、Vite、Tailwind、React Flow）时请重新执行 `npm.cmd run lint`、`npm.cmd run typecheck`、`npm.cmd run build` 并回归交互巡检。

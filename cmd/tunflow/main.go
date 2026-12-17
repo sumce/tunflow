@@ -44,6 +44,18 @@ var version = "0.1.0-dev"
 // observing the address the controller was asked to listen on.
 var listenFunc = net.Listen
 
+// newReleaseResolver and newCoreDownloader are replaced by tests that need a
+// deterministic offline resolver/downloader. Production always uses the real
+// official GitHub metadata resolver and the HTTPS downloader.
+var (
+	newReleaseResolver = func() (core.ReleaseResolver, error) {
+		return core.NewResolver(core.ResolverOptions{})
+	}
+	newCoreDownloader = func() core.Downloader {
+		return core.NewHTTPDownloader(core.DownloaderOptions{})
+	}
+)
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -86,6 +98,25 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 
 	logger := slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
+	// Take the data directory lock before touching SQLite or any file below the
+	// data directory. Migrations, staging recovery and interrupted-task
+	// marking all run during startup and must never race another instance that
+	// is already using the same directory. The lock is released last: defers
+	// below are registered after this one, so downloads stop, then the database
+	// closes, and only then is the directory unlocked.
+	dataDirLock, err := storage.AcquireDataDirLock(*dataDir)
+	if err != nil {
+		if errors.Is(err, storage.ErrDataDirLocked) {
+			return fmt.Errorf("another TunFlow instance is already using data directory %q: %w", *dataDir, err)
+		}
+		return err
+	}
+	defer func() {
+		if err := dataDirLock.Release(); err != nil {
+			logger.Error("failed to release data directory lock", "data_dir", *dataDir, "error", err)
+		}
+	}()
+
 	dbPath := filepath.Join(*dataDir, storage.FileName)
 	store, err := storage.Open(ctx, dbPath)
 	if err != nil {
@@ -97,7 +128,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 		}
 	}()
 
-	resolver, err := core.NewResolver(core.ResolverOptions{})
+	resolver, err := newReleaseResolver()
 	if err != nil {
 		return err
 	}
@@ -107,7 +138,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	downloads, err := core.NewDownloadManager(ctx, core.DownloadManagerOptions{
 		Resolver:   resolver,
-		Downloader: core.NewHTTPDownloader(core.DownloaderOptions{}),
+		Downloader: newCoreDownloader(),
 		Store:      coreStore,
 	})
 	if err != nil {

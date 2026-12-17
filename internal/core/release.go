@@ -132,15 +132,22 @@ type releasePayload struct {
 
 // candidateAssetNames returns the exact asset names accepted for arch, most
 // preferred first. Matching is by exact name so assets for other architectures
-// or instruction-set variants can never be selected.
+// or unauthorised instruction-set variants can never be selected.
+//
+// Mihomo builds map "amd64-compatible" and "amd64-v1" to GOAMD64=v1, while the
+// plain "amd64" asset is GOAMD64=v3 and is not a safe fallback for an unknown
+// CPU. Only the two GOAMD64=v1 assets are accepted for amd64; an unknown CPU
+// therefore never receives v2/v3 code, and a portable but slower v1 build is
+// preferred when available.
 func candidateAssetNames(arch, version string) ([]string, error) {
 	switch arch {
 	case ArchAMD64:
 		// The compatible build is preferred because it runs on the widest range
-		// of amd64 CPUs; the plain amd64 build is the official fallback.
+		// of amd64 CPUs. The explicit v1 build is the only accepted fallback.
+		// Plain amd64 (GOAMD64=v3), v2 and v3 builds are never selected here.
 		return []string{
 			"mihomo-linux-amd64-compatible-" + version + ".gz",
-			"mihomo-linux-amd64-" + version + ".gz",
+			"mihomo-linux-amd64-v1-" + version + ".gz",
 		}, nil
 	case ArchARM64:
 		return []string{

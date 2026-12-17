@@ -236,7 +236,11 @@ func TestResolveSpecifiedVersion(t *testing.T) {
 }
 
 func TestResolveAMD64PrefersCompatibleAsset(t *testing.T) {
-	body := releaseBody(t, testVersion, false, false, standardAssets(testVersion))
+	assets := []fakeAsset{
+		fakeAssetFor(testVersion, "mihomo-linux-amd64-v1-"+testVersion+".gz", 22782307, "c"),
+		fakeAssetFor(testVersion, "mihomo-linux-amd64-compatible-"+testVersion+".gz", 22782316, "a"),
+	}
+	body := releaseBody(t, testVersion, false, false, assets)
 	srv := newReleaseServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		writeRelease(w, http.StatusOK, body)
 	})
@@ -249,14 +253,17 @@ func TestResolveAMD64PrefersCompatibleAsset(t *testing.T) {
 	if release.AssetName != wantName {
 		t.Errorf("AssetName = %q, want %q", release.AssetName, wantName)
 	}
+	if release.SHA256 != strings.Repeat("a", 64) || release.SizeBytes != 22782316 {
+		t.Errorf("Release = %+v, want the compatible asset metadata", release)
+	}
 }
 
-func TestResolveAMD64FallsBackToPlainBuild(t *testing.T) {
+func TestResolveAMD64FallsBackToV1Build(t *testing.T) {
 	assets := []fakeAsset{
-		fakeAssetFor(testVersion, "mihomo-linux-amd64-v1-"+testVersion+".gz", 1, "c"),
-		fakeAssetFor(testVersion, "mihomo-linux-amd64-v2-go123-"+testVersion+".gz", 2, "d"),
+		fakeAssetFor(testVersion, "mihomo-linux-amd64-v1-"+testVersion+".gz", 22782307, "c"),
 		fakeAssetFor(testVersion, "mihomo-linux-amd64-"+testVersion+".gz", 22748602, "b"),
-		fakeAssetFor(testVersion, "mihomo-linux-amd64-v3-go120-"+testVersion+".gz", 3, "e"),
+		fakeAssetFor(testVersion, "mihomo-linux-amd64-v2-go123-"+testVersion+".gz", 22576614, "d"),
+		fakeAssetFor(testVersion, "mihomo-linux-amd64-v3-go120-"+testVersion+".gz", 25550841, "e"),
 	}
 	body := releaseBody(t, testVersion, false, false, assets)
 	srv := newReleaseServer(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -267,12 +274,200 @@ func TestResolveAMD64FallsBackToPlainBuild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	wantName := "mihomo-linux-amd64-" + testVersion + ".gz"
+	wantName := "mihomo-linux-amd64-v1-" + testVersion + ".gz"
 	if release.AssetName != wantName {
 		t.Errorf("AssetName = %q, want %q", release.AssetName, wantName)
 	}
-	if release.SHA256 != strings.Repeat("b", 64) {
-		t.Errorf("SHA256 = %q, want the plain amd64 asset digest", release.SHA256)
+	if release.SHA256 != strings.Repeat("c", 64) {
+		t.Errorf("SHA256 = %q, want the v1 amd64 asset digest", release.SHA256)
+	}
+	if release.SizeBytes != 22782307 {
+		t.Errorf("SizeBytes = %d, want the v1 amd64 asset size", release.SizeBytes)
+	}
+	if release.DownloadURL != officialURL(testVersion, wantName) {
+		t.Errorf("DownloadURL = %q, want the v1 amd64 asset URL", release.DownloadURL)
+	}
+	if release.Arch != ArchAMD64 || release.OS != TargetOS {
+		t.Errorf("Release = %+v, want linux/amd64", release)
+	}
+}
+
+func TestResolveAMD64RejectsUnsupportedInstructionSets(t *testing.T) {
+	cases := []struct {
+		name   string
+		assets []fakeAsset
+	}{
+		{
+			name: "only plain amd64 (GOAMD64=v3)",
+			assets: []fakeAsset{
+				fakeAssetFor(testVersion, "mihomo-linux-amd64-"+testVersion+".gz", 22748602, "b"),
+			},
+		},
+		{
+			name: "only v2 and v3 variants",
+			assets: []fakeAsset{
+				fakeAssetFor(testVersion, "mihomo-linux-amd64-v2-"+testVersion+".gz", 1, "a"),
+				fakeAssetFor(testVersion, "mihomo-linux-amd64-v2-go123-"+testVersion+".gz", 2, "b"),
+				fakeAssetFor(testVersion, "mihomo-linux-amd64-v3-"+testVersion+".gz", 3, "c"),
+				fakeAssetFor(testVersion, "mihomo-linux-amd64-v3-go120-"+testVersion+".gz", 4, "d"),
+			},
+		},
+		{
+			name: "only special go120 and go123 suffix assets",
+			assets: []fakeAsset{
+				fakeAssetFor(testVersion, "mihomo-linux-amd64-go120-"+testVersion+".gz", 1, "a"),
+				fakeAssetFor(testVersion, "mihomo-linux-amd64-go123-"+testVersion+".gz", 2, "b"),
+				fakeAssetFor(testVersion, "mihomo-linux-amd64-v1-go120-"+testVersion+".gz", 3, "c"),
+				fakeAssetFor(testVersion, "mihomo-linux-amd64-v1-go123-"+testVersion+".gz", 4, "d"),
+				fakeAssetFor(testVersion, "mihomo-linux-amd64-compatible-go120-"+testVersion+".gz", 5, "e"),
+				fakeAssetFor(testVersion, "mihomo-linux-amd64-compatible-go123-"+testVersion+".gz", 6, "f"),
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := releaseBody(t, testVersion, false, false, tc.assets)
+			srv := newReleaseServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				writeRelease(w, http.StatusOK, body)
+			})
+			resolver := testResolver(t, srv.URL, nil)
+			_, err := resolver.Resolve(context.Background(), ResolveRequest{Arch: ArchAMD64})
+			if !errors.Is(err, ErrAssetNotFound) {
+				t.Fatalf("Resolve error = %v, want ErrAssetNotFound", err)
+			}
+		})
+	}
+}
+
+func TestResolveRejectsInvalidPreferredAssetMetadata(t *testing.T) {
+	compatName := "mihomo-linux-amd64-compatible-" + testVersion + ".gz"
+	v1Name := "mihomo-linux-amd64-v1-" + testVersion + ".gz"
+	cases := []struct {
+		name   string
+		mutate func(*fakeAsset)
+	}{
+		{
+			name: "missing digest",
+			mutate: func(a *fakeAsset) {
+				a.Digest = ""
+			},
+		},
+		{
+			name: "malformed digest",
+			mutate: func(a *fakeAsset) {
+				a.Digest = "sha256:not-a-sha256"
+			},
+		},
+		{
+			name: "invalid size",
+			mutate: func(a *fakeAsset) {
+				a.Size = 0
+			},
+		},
+		{
+			name: "untrusted download URL",
+			mutate: func(a *fakeAsset) {
+				a.URL = "https://github.com/Other/mihomo/releases/download/" + testVersion + "/" + compatName
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			preferred := fakeAssetFor(testVersion, compatName, 22782316, "a")
+			tc.mutate(&preferred)
+			assets := []fakeAsset{
+				preferred,
+				fakeAssetFor(testVersion, v1Name, 22782307, "c"),
+			}
+			body := releaseBody(t, testVersion, false, false, assets)
+			srv := newReleaseServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				writeRelease(w, http.StatusOK, body)
+			})
+			resolver := testResolver(t, srv.URL, nil)
+			_, err := resolver.Resolve(context.Background(), ResolveRequest{Arch: ArchAMD64})
+			if !errors.Is(err, ErrInvalidMetadata) {
+				t.Fatalf("Resolve error = %v, want ErrInvalidMetadata (no fallback around invalid preferred metadata)", err)
+			}
+		})
+	}
+}
+
+func TestResolveValidatesV1FallbackMetadata(t *testing.T) {
+	v1Name := "mihomo-linux-amd64-v1-" + testVersion + ".gz"
+	cases := []struct {
+		name   string
+		mutate func(*fakeAsset)
+	}{
+		{
+			name: "missing digest",
+			mutate: func(a *fakeAsset) {
+				a.Digest = ""
+			},
+		},
+		{
+			name: "malformed digest",
+			mutate: func(a *fakeAsset) {
+				a.Digest = "sha256:" + strings.Repeat("z", 64)
+			},
+		},
+		{
+			name: "zero size",
+			mutate: func(a *fakeAsset) {
+				a.Size = 0
+			},
+		},
+		{
+			name: "negative size",
+			mutate: func(a *fakeAsset) {
+				a.Size = -1
+			},
+		},
+		{
+			name: "untrusted download URL",
+			mutate: func(a *fakeAsset) {
+				a.URL = "https://github.com/Other/mihomo/releases/download/" + testVersion + "/" + v1Name
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			asset := fakeAssetFor(testVersion, v1Name, 22782307, "c")
+			tc.mutate(&asset)
+			body := releaseBody(t, testVersion, false, false, []fakeAsset{asset})
+			srv := newReleaseServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				writeRelease(w, http.StatusOK, body)
+			})
+			resolver := testResolver(t, srv.URL, nil)
+			_, err := resolver.Resolve(context.Background(), ResolveRequest{Arch: ArchAMD64})
+			if !errors.Is(err, ErrInvalidMetadata) {
+				t.Fatalf("Resolve error = %v, want ErrInvalidMetadata", err)
+			}
+		})
+	}
+}
+
+func TestResolveARM64Regression(t *testing.T) {
+	body := releaseBody(t, testVersion, false, false, standardAssets(testVersion))
+	srv := newReleaseServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		writeRelease(w, http.StatusOK, body)
+	})
+	resolver := testResolver(t, srv.URL, nil)
+	release, err := resolver.Resolve(context.Background(), ResolveRequest{Arch: ArchARM64})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	assetName := "mihomo-linux-arm64-" + testVersion + ".gz"
+	want := Release{
+		Version:     testVersion,
+		OS:          "linux",
+		Arch:        ArchARM64,
+		AssetName:   assetName,
+		SizeBytes:   20698645,
+		SHA256:      strings.Repeat("f", 64),
+		DownloadURL: officialURL(testVersion, assetName),
+	}
+	if release != want {
+		t.Errorf("Release = %+v\nwant      %+v", release, want)
 	}
 }
 
@@ -298,10 +493,9 @@ func TestResolveDoesNotSelectOtherArchitectureAssets(t *testing.T) {
 			},
 		},
 		{
-			name: "amd64 request with only instruction-set variants",
+			name: "amd64 request with only other instruction-set variants",
 			arch: ArchAMD64,
 			assets: []fakeAsset{
-				fakeAssetFor(testVersion, "mihomo-linux-amd64-v1-"+testVersion+".gz", 1, "a"),
 				fakeAssetFor(testVersion, "mihomo-linux-amd64-v2-go123-"+testVersion+".gz", 1, "b"),
 				fakeAssetFor(testVersion, "mihomo-linux-amd64-compatible-go120-"+testVersion+".gz", 1, "c"),
 			},

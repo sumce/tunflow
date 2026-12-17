@@ -85,7 +85,7 @@ func TestCandidateAssetNames(t *testing.T) {
 	}
 	wantAMD64 := []string{
 		"mihomo-linux-amd64-compatible-v1.19.35.gz",
-		"mihomo-linux-amd64-v1.19.35.gz",
+		"mihomo-linux-amd64-v1-v1.19.35.gz",
 	}
 	if len(amd64) != len(wantAMD64) {
 		t.Fatalf("amd64 candidates = %v, want %v", amd64, wantAMD64)
@@ -175,13 +175,13 @@ func TestValidateAssetURL(t *testing.T) {
 func TestBuildReleaseSelectsPreferredAsset(t *testing.T) {
 	const version = "v1.19.35"
 	compatName := "mihomo-linux-amd64-compatible-" + version + ".gz"
-	plainName := "mihomo-linux-amd64-" + version + ".gz"
+	v1Name := "mihomo-linux-amd64-v1-" + version + ".gz"
 	md := releaseMetadata{TagName: version, Assets: []releaseAsset{
 		{
-			Name:               plainName,
+			Name:               v1Name,
 			Size:               10,
 			Digest:             "sha256:" + strings.Repeat("b", 64),
-			BrowserDownloadURL: OfficialDownloadBaseURL + "/" + version + "/" + plainName,
+			BrowserDownloadURL: OfficialDownloadBaseURL + "/" + version + "/" + v1Name,
 		},
 		{
 			Name:               compatName,
@@ -208,9 +208,9 @@ func TestBuildReleaseSelectsPreferredAsset(t *testing.T) {
 func TestBuildReleaseRejectsUntrustedSelectedAsset(t *testing.T) {
 	const version = "v1.19.35"
 	compatName := "mihomo-linux-amd64-compatible-" + version + ".gz"
-	plainName := "mihomo-linux-amd64-" + version + ".gz"
+	v1Name := "mihomo-linux-amd64-v1-" + version + ".gz"
 	// The preferred asset exists but its digest is missing. The resolver must
-	// fail instead of silently falling back to the plain amd64 build.
+	// fail instead of silently falling back to the v1 build.
 	md := releaseMetadata{TagName: version, Assets: []releaseAsset{
 		{
 			Name:               compatName,
@@ -219,10 +219,10 @@ func TestBuildReleaseRejectsUntrustedSelectedAsset(t *testing.T) {
 			BrowserDownloadURL: OfficialDownloadBaseURL + "/" + version + "/" + compatName,
 		},
 		{
-			Name:               plainName,
+			Name:               v1Name,
 			Size:               10,
 			Digest:             "sha256:" + strings.Repeat("b", 64),
-			BrowserDownloadURL: OfficialDownloadBaseURL + "/" + version + "/" + plainName,
+			BrowserDownloadURL: OfficialDownloadBaseURL + "/" + version + "/" + v1Name,
 		},
 	}}
 	if _, err := buildRelease(md, ResolveRequest{Arch: ArchAMD64}); !errors.Is(err, ErrInvalidMetadata) {

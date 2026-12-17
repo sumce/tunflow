@@ -14,8 +14,8 @@
 
 - 仓库：<https://github.com/sumce/tunflow>
 - Go 模块：`github.com/sumce/tunflow`
-- 阶段：**M0 开发基线**。Go Controller 骨架、SQLite 初始化、WebUI 骨架、单二进制嵌入、CI 工作流和 OpenWrt 打包骨架已就绪；本地验证已通过。
-- 首次 GitHub Actions 结果、OpenWrt SDK 打包和设备上的 procd 安装仍待验证，不能提前声称通过。
+- 阶段：**M0 开发基线（已完成）**。Go Controller 骨架、SQLite 初始化、WebUI 骨架、单二进制嵌入、CI 工作流和 OpenWrt 打包骨架已就绪；本地验证已通过。
+- GitHub Actions 的 WebUI、Go 与 embedded-binary 三个 job 已在 `main` 上通过（[run 50045193953](https://github.com/sumce/tunflow/actions/runs/50045193953)）。OpenWrt SDK 打包和设备上的 procd 安装仍待验证，不能提前声称通过。
 - 当前 API 只有 `GET /api/v1/health` 与 `GET /api/v1/system/info`。没有认证；Controller 默认只监听 `127.0.0.1:8080`。
 - 当前没有任何 TUN、策略路由、nftables、Mihomo 进程管理或内核下载实现。
 - 下一阶段是 **M1 单接口纵向切片**：单接口配置到流量、TunFlow 自主下载/更新 Mihomo 内核、Engine 协调、策略路由与配置事务。详见 [路线图](docs/roadmap.md)。

@@ -8,6 +8,7 @@
 | [ADR-0002：技术栈与单二进制交付](adr/0002-stack-and-delivery.md) | Go + React 技术栈、SQLite、WebUI 嵌入与交付方式 |
 | [ADR-0003：内核自动更新](adr/0003-core-updates.md) | TunFlow 内置的 Mihomo 下载、校验、激活、回滚与存储策略 |
 | [Spike 001：单实例多 TUN](spikes/001-tun-runtime.md) | OpenWrt 测试机上的运行时验证结果与限制 |
+| [Spike 002：M0 基线验证](spikes/002-m0-baseline-smoke.md) | 本地、CI 与 OpenWrt 上的控制器/内嵌 WebUI/单二进制冒烟结果 |
 | [开发指南](development.md) | 环境搭建、本地运行、构建、测试和贡献流程 |
 | [路线图](roadmap.md) | 从开发准备到打包加固的阶段计划 |
 | [OpenAPI 契约](../api/openapi.yaml) | Controller REST API 契约 |

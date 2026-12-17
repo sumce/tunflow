@@ -277,7 +277,7 @@ wget -qO- http://127.0.0.1:8080/ | head        # 应返回内嵌 WebUI
 
 - `openwrt/files/tunflow.init`：在 Windows 的 Git Bash 下通过 `sh -n` 与 `bash -n` 语法检查；未在 BusyBox ash 或 procd 环境中运行。
 - `openwrt/files/tunflow.init`：用临时 shell 桩（stub `config_*`、`procd_*`、`logger`、`stop`/`start`）在 Git Bash 中执行了 16 条逻辑断言：`enabled=1` 时读取 UCI 并以 `-listen`/`-data-dir` 启动、`enabled=0` 不创建实例、空 `listen` 报错、缺省值回退到 `127.0.0.1:8080`、`reload` 先 stop 再 start、注册 `tunflow` reload 触发器，全部通过。桩测试只验证脚本自身逻辑，不等于真实 procd/UCI 行为。
-- `.github/workflows/ci.yml`：使用 `actionlint v1.7.12` 本地静态检查通过；未在 GitHub Actions 上实际运行（尚无远端仓库/推送）。
+- `.github/workflows/ci.yml`：使用 `actionlint v1.7.12` 本地静态检查通过；首次 `main` 推送已在 GitHub Actions 上通过 WebUI、Go 与 embedded-binary 三个 job（[run 50045193953](https://github.com/sumce/tunflow/actions/runs/50045193953)）。该 CI 不构建 OpenWrt 包，因此不代表任何 SDK 验证结果。
 - CI 中的 Go 命令已在本机用 Go 1.27.5 + `CGO_ENABLED=0` 实际执行：`go test ./...`、`go vet ./...`、`go build ./cmd/tunflow` 均通过；`CGO_ENABLED=0 go build -tags embedweb -o bin/tunflow ./cmd/tunflow` 在一个临时副本（使用占位 `web/dist`，未改动仓库）中构建成功，启动后 `/api/v1/health`、内嵌首页、静态资源与 SPA 回退均正常；`-ldflags "-X main.version=0.1.0"` 也验证可覆盖版本号（`TunFlow controller 0.1.0`）。这验证了 CI 的 Go/嵌入构建命令与 Makefile 的 `main.version` 注入方式，但**不等于**真实 WebUI 产物或 GitHub Actions 已跑通。
 - `openwrt/Makefile`：仅人工对照 OpenWrt 25.12 的 `golang-package.mk`、`download.mk`、`procd.sh` 与官方包（AdGuardHome、tailscale、sing-box）编写；**未在 SDK 中解析或构建**。
 - 未运行 `make`、未下载源码/前端归档、未产出 `.ipk`/`.apk`、未在 OpenWrt 设备上安装。

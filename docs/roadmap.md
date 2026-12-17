@@ -1,6 +1,6 @@
 # TunFlow 路线图
 
-> 状态：M0 开发基线进行中（当前阶段）  
+> 状态：M0 开发基线已完成（2026-12-17）  
 > 更新日期：2026-12-17  
 > 相关文档：[架构设计](architecture.md)、[领域模型](domain-model.md)、[运行时架构 ADR](adr/0001-runtime-engine.md)、[内核更新 ADR](adr/0003-core-updates.md)、[单实例多 TUN 验证报告](spikes/001-tun-runtime.md)
 
@@ -10,7 +10,7 @@
 
 | 阶段 | 主题 | 状态 | 核心结果 |
 | --- | --- | --- | --- |
-| M0 | 开发准备 | 进行中（当前） | 可运行、可测试、可协作的工程基线 |
+| M0 | 开发准备 | 已完成 | 可运行、可测试、可协作的工程基线 |
 | M1 | 单接口纵向切片（含内核自动下载/更新） | 规划中 | 一个虚拟接口在 OpenWrt 上端到端可用，内核由 TunFlow 自管理 |
 | M2 | 多接口与 Shared/Dedicated Engine | 规划中 | 多个虚拟接口共存、隔离与调度 |
 | M3 | 订阅 / 节点 / 链路 / 调度 | 规划中 | 真实代理出口与出口编排 |
@@ -21,7 +21,7 @@
 
 这些结论直接约束后续阶段：默认使用 Shared Engine；需要接口级独立 DNS、独立故障域、独立内核版本或强隔离的接口必须落到 Dedicated Engine；任何重载或重启后都要重新安装并验证策略路由。
 
-## 1. M0 开发准备（当前）
+## 1. M0 开发准备（已完成）
 
 ### 目标
 
@@ -46,8 +46,8 @@
 
 ### 状态备注（2026-12-17）
 
-- Controller 骨架、SQLite 迁移、静态 WebUI 托管、WebUI 骨架、测试、CI 工作流与 OpenWrt 打包骨架（draft）已落地。`go test ./...`、`go vet ./...`、`npm run lint`、`npm run build` 已通过；嵌入 WebUI 的单二进制已在本地使用真实 `web/dist` 验证（`/`、SPA 深链、API 404、`webUISource=embedded`）。
-- CI 工作流已通过 actionlint 静态检查，但尚未在 GitHub 上实际运行（仓库尚无远端与提交历史）；OpenWrt 包尚未在 SDK 中构建，也未在设备上安装验证；init 脚本仅做了 shell 语法与桩逻辑检查。
+- Controller 骨架、SQLite 迁移、静态 WebUI 托管、WebUI 骨架、测试、CI 工作流与 OpenWrt 打包骨架（draft）已落地。`go test ./...`、`go vet ./...`、`npm run lint`、`npm run build` 已通过；嵌入 WebUI 的单二进制已在本地和 OpenWrt 25.12.6 x86_64 测试机（`/tmp` 临时运行，非软件包安装）使用真实 `web/dist` 验证（`/`、SPA 深链、API 404、`webUISource=embedded`、health/system info），详见 [Spike 002](spikes/002-m0-baseline-smoke.md)。
+- CI 工作流已通过 actionlint 静态检查，并在首次 `main` 推送中通过 WebUI、Go 与 embedded-binary 三个 job（[run 50045193953](https://github.com/sumce/tunflow/actions/runs/50045193953)）；OpenWrt 包尚未在 SDK 中构建，也未在设备上安装验证；init 脚本仅做了 shell 语法与桩逻辑检查。
 - TUN、策略路由、nftables/fw4、Mihomo 进程与内核管理、订阅/节点/链路、真实拓扑与监控均尚未实现。
 - 下一步按本路线图进入 M1（单接口纵向切片与内核自动下载/更新）。
 

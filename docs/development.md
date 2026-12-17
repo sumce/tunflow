@@ -226,7 +226,7 @@ CI 定义在 [.github/workflows/ci.yml](../.github/workflows/ci.yml)，在 `push
 - **go**：Go 版本由 `go.mod` 决定（`go-version-file: go.mod`），在 `CGO_ENABLED=0` 下执行 `go test ./...`、`go vet ./...`、`go build ./cmd/tunflow`。
 - **embedded-binary**：依赖 `web` 与 `go` 两个 job；下载 `web-dist` artifact 到 `web/dist`，校验 `web/dist/index.html` 存在，以 `CGO_ENABLED=0 go build -tags embedweb -o bin/tunflow ./cmd/tunflow` 构建单二进制并上传为 `tunflow-linux-amd64` artifact。
 
-工作流只申请最小权限（`contents: read`），不发布 release、不签名、不使用密钥；OpenWrt SDK 打包暂不在 CI 范围内。并发组为 `ci-<workflow>-<ref>`，只有 `pull_request` 事件会取消进行中的旧运行，`push` 运行允许完成。CI 与本地检查应保持一致；本地通过后再推送。当前仓库尚未配置远端与提交历史，CI 工作流**尚未在 GitHub 上实际运行验证**；首次推送后请确认各 job 通过，并修正本文档、工作流与 OpenWrt 说明中的偏差。
+工作流只申请最小权限（`contents: read`），不发布 release、不签名、不使用密钥；OpenWrt SDK 打包暂不在 CI 范围内。并发组为 `ci-<workflow>-<ref>`，只有 `pull_request` 事件会取消进行中的旧运行，`push` 运行允许完成。CI 与本地检查应保持一致；本地通过后再推送。仓库首次 `main` 推送已触发并通过全部三个 job（2026-12-17，[run 50045193953](https://github.com/sumce/tunflow/actions/runs/50045193953)）；后续变更仍以 Actions 的实际结果为准。
 
 ### 6.4 手工验收清单（M0）
 

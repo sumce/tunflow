@@ -5,7 +5,7 @@
 TunFlow 是面向 **OpenWrt** 的多虚拟接口代理管理与网络编排平台。它以**逻辑虚拟接口**而不是一份全局代理配置作为管理单位，采用 **TUN Only** 模式、默认使用 **Mihomo** 内核，不依赖 OpenClash，也不在路由器上引入 Docker、Node.js 运行时或外部数据库。
 
 > **English overview:** TunFlow is a multi-interface proxy management and network orchestration platform for OpenWrt. It treats logical virtual interfaces as first-class management units, runs TUN-only with Mihomo as the default core, and ships as a single Go binary with an embedded WebUI — no Docker, no Node.js runtime, no external database, and no OpenClash dependency. By design, Mihomo cores are downloaded, verified, installed, switched and rolled back by TunFlow itself.  
-> **Status:** M0 development baseline in progress. Only the controller skeleton and WebUI shell are runnable today; TUN lifecycle, Mihomo management, subscriptions, topology orchestration and monitoring are planned. See [当前状态](#当前状态).
+> **Status:** M0 development baseline complete. The controller skeleton and WebUI shell are runnable; TUN lifecycle, Mihomo management, subscriptions, topology orchestration and monitoring are planned. See [当前状态](#当前状态).
 
 ## 项目定位
 
@@ -186,14 +186,14 @@ cd web && npm run lint && npm run build
 
 ## 当前状态
 
-**阶段：M0 开发基线（进行中）**。本仓库提供的是可运行、可测试、可协作的工程起点，而不是可用的代理产品。
+**阶段：M0 开发基线（已完成）**。本仓库提供的是可运行、可测试、可协作的工程起点，而不是可用的代理产品。
 
 当前可以做到：
 
 - 启动 Go Controller：健康检查、系统信息（含 `webUIEmbedded` 与 `webUISource: disk|embedded|none`）、未知 `/api/*` 的 JSON 404（已知端点的非法方法为 JSON 405）、SPA 静态资源托管与回退、SQLite 初始化与迁移、JSON 结构化日志与优雅关闭。
 - 启动 WebUI：中英文与浅色/深色/跟随系统切换（偏好持久化到浏览器 `localStorage`）、桌面侧边栏与移动端抽屉导航、7 个页面路由与 404 页；概览页真实请求 `/api/v1/health` 并展示 Controller 连接状态；虚拟接口、订阅、节点与策略、监控诊断页明确标注规划中，网络编排页仅为带标注的静态示意图。
-- 以 `embedweb` 构建单二进制，在无 Node.js 的情况下提供 WebUI；已使用真实 `web/dist` 在本地验证嵌入构建、`/` 与 SPA 深链、`/api` 不被 SPA 回退吞掉，以及 `webUISource=embedded`。尚未在 OpenWrt 设备上验证该二进制。
-- 运行 Go 单元测试、前端 lint 与生产构建；CI 工作流（[.github/workflows/ci.yml](.github/workflows/ci.yml)）会执行 Go test/vet/build 与前端 lint/build，并构建嵌入 WebUI 的单二进制。CI 已通过 actionlint 静态检查，但尚未在 GitHub 上实际运行（仓库尚无远端与提交历史）。
+- 以 `embedweb` 构建单二进制，在无 Node.js 的情况下提供 WebUI；已使用真实 `web/dist` 在本地验证嵌入构建、`/` 与 SPA 深链、`/api` 不被 SPA 回退吞掉，以及 `webUISource=embedded`；并已在 OpenWrt 25.12.6 x86_64 测试机上以 `/tmp` 临时运行该 linux/amd64 二进制，验证 health/system info、内嵌首页、SPA 深链与 API 404（未做软件包安装或 procd 托管）。详见 [Spike 002](docs/spikes/002-m0-baseline-smoke.md)。
+- 运行 Go 单元测试、前端 lint 与生产构建；CI 工作流（[.github/workflows/ci.yml](.github/workflows/ci.yml)）会执行 Go test/vet/build 与前端 lint/build，并构建嵌入 WebUI 的单二进制；首次 `main` 推送已通过全部三个 job（2026-12-17，[run 50045193953](https://github.com/sumce/tunflow/actions/runs/50045193953)）。
 - 使用 OpenWrt 打包骨架（procd/UCI 与 draft 包定义）作为后续工作的起点；该骨架**当前不可直接构建**（源码与预构建 WebUI 归档等 TODO 未填写），**尚未在 OpenWrt SDK 中验证，也未发布任何安装包**。
 
 当前**尚未实现**（请勿依赖）：
@@ -218,6 +218,7 @@ cd web && npm run lint && npm run build
 | [ADR-0002：技术栈与单二进制交付](docs/adr/0002-stack-and-delivery.md) | Go + React 技术栈、SQLite、WebUI 嵌入与交付 |
 | [ADR-0003：内核自动更新](docs/adr/0003-core-updates.md) | Mihomo 下载、校验、激活、回滚与压缩存储策略 |
 | [Spike 001：单实例多 TUN 验证](docs/spikes/001-tun-runtime.md) | 实测结论、证据与待验证项 |
+| [Spike 002：M0 基线验证](docs/spikes/002-m0-baseline-smoke.md) | 本地、GitHub Actions 与 OpenWrt 的控制器/内嵌 WebUI 验证记录 |
 | [路线图](docs/roadmap.md) | M0–M5 阶段目标与验收口径 |
 | [开发指南](docs/development.md) | 环境、启动、构建、测试、CI 与 OpenWrt 调试安全 |
 | [贡献指南](CONTRIBUTING.md) | 开发流程、代码风格、测试要求、安全与凭据规范 |

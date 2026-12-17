@@ -35,18 +35,22 @@ type Options struct {
 	Artifacts  ArtifactSource
 	Backend    Backend
 	Now        func() time.Time
+	// PolicyCheckInterval controls how often a running interface's TUN and
+	// policy are re-verified. Zero uses 2s.
+	PolicyCheckInterval time.Duration
 }
 
 // Manager owns interface persistence and the lifecycle of the single M1 MVP
 // Shared Engine. All runtime mutations are serialised; the API itself remains
 // loopback-only through the existing write protection.
 type Manager struct {
-	db         *sql.DB
-	dataDir    string
-	runtimeDir string
-	artifacts  ArtifactSource
-	backend    Backend
-	now        func() time.Time
+	db                  *sql.DB
+	dataDir             string
+	runtimeDir          string
+	artifacts           ArtifactSource
+	backend             Backend
+	now                 func() time.Time
+	policyCheckInterval time.Duration
 
 	mu       sync.Mutex
 	runtime  map[string]*runtimeInstance
@@ -95,14 +99,19 @@ func NewManager(opts Options) (*Manager, error) {
 	if now == nil {
 		now = time.Now
 	}
+	policyCheckInterval := opts.PolicyCheckInterval
+	if policyCheckInterval <= 0 {
+		policyCheckInterval = 2 * time.Second
+	}
 	return &Manager{
-		db:         opts.DB,
-		dataDir:    filepath.Clean(absDataDir),
-		runtimeDir: filepath.Clean(runtimeDir),
-		artifacts:  opts.Artifacts,
-		backend:    backend,
-		now:        now,
-		runtime:    make(map[string]*runtimeInstance),
+		db:                  opts.DB,
+		dataDir:             filepath.Clean(absDataDir),
+		runtimeDir:          filepath.Clean(runtimeDir),
+		artifacts:           opts.Artifacts,
+		backend:             backend,
+		now:                 now,
+		policyCheckInterval: policyCheckInterval,
+		runtime:             make(map[string]*runtimeInstance),
 	}, nil
 }
 
@@ -269,6 +278,9 @@ func (m *Manager) startLocked(ctx context.Context, item Interface) (Interface, e
 		return Interface{}, err
 	}
 
+	if err := m.backend.CheckConflicts(ctx, spec); err != nil {
+		return m.recordStartFailureLocked(ctx, item, fmt.Errorf("check stale resources: %w", err))
+	}
 	if err := m.cleanupStaleLocked(ctx, spec); err != nil {
 		return m.recordStartFailureLocked(ctx, item, fmt.Errorf("clean stale policy: %w", err))
 	}
@@ -300,6 +312,7 @@ func (m *Manager) startLocked(ctx context.Context, item Interface) (Interface, e
 		return Interface{}, err
 	}
 	go m.watch(item.ID, inst)
+	go m.watchPolicy(item.ID, inst)
 	return item, nil
 }
 
@@ -359,7 +372,7 @@ func (m *Manager) cleanupStaleLocked(ctx context.Context, spec EngineSpec) error
 		spec.Device = deviceName(spec.InterfaceID)
 	}
 	policyErr := m.backend.RemovePolicy(ctx, spec)
-	deviceErr := m.backend.RemoveDevice(ctx, spec.Device)
+	deviceErr := m.backend.RemoveDevice(ctx, spec)
 	return errors.Join(policyErr, deviceErr)
 }
 
@@ -536,6 +549,54 @@ func (m *Manager) watch(id string, inst *runtimeInstance) {
 	}
 	item.UpdatedAt = m.now().UTC()
 	_ = m.updateLocked(context.Background(), item)
+}
+
+// watchPolicy periodically re-verifies the running TUN and policy. A firewall
+// reload can drop the fw4 allow rules while the engine keeps running; the
+// watcher repairs the policy or, if that fails, stops showing the interface as
+// running.
+func (m *Manager) watchPolicy(id string, inst *runtimeInstance) {
+	ticker := time.NewTicker(m.policyCheckInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-inst.handle.Done():
+			return
+		case <-ticker.C:
+		}
+		m.mu.Lock()
+		current := m.runtime[id]
+		if current != inst || inst.stopping {
+			m.mu.Unlock()
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := m.reconcilePolicyLocked(ctx, inst)
+		if err != nil {
+			inst.stopping = true
+			delete(m.runtime, id)
+			_ = m.backend.StopEngine(context.Background(), inst.handle)
+			_ = m.cleanupStaleLocked(context.Background(), inst.spec)
+			if item, getErr := m.get(context.Background(), id); getErr == nil {
+				item.State = StateError
+				item.LastError = "policy verification failed: " + err.Error()
+				item.UpdatedAt = m.now().UTC()
+				_ = m.updateLocked(context.Background(), item)
+			}
+		}
+		cancel()
+		m.mu.Unlock()
+	}
+}
+
+func (m *Manager) reconcilePolicyLocked(ctx context.Context, inst *runtimeInstance) error {
+	if err := m.backend.VerifyPolicy(ctx, inst.spec); err == nil {
+		return nil
+	}
+	if err := m.backend.InstallPolicy(ctx, inst.spec); err != nil {
+		return err
+	}
+	return m.backend.VerifyPolicy(ctx, inst.spec)
 }
 
 func (m *Manager) Runtime(ctx context.Context) (RuntimeStatus, error) {

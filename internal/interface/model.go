@@ -23,10 +23,14 @@ const (
 const (
 	// Single-interface MVP constants. They are reserved for TunFlow's own
 	// nftables table, fwmark, ip rule priority and routing table.
-	mvpTable    = 2001
-	mvpMark     = 0x1001
-	mvpRulePref = 9000
-	tunSubnet   = "198.18.0.0/30"
+	mvpTable       = 2001
+	mvpMark        = 0x1001
+	mvpRulePref    = 9000
+	tunSubnet      = "198.18.0.0/30"
+	tunLocalIP     = "198.18.0.1"
+	tunPeerIP      = "198.18.0.2"
+	tunAliasPrefix = "tunflow:"
+	routeProto     = 200
 )
 
 var (
@@ -107,12 +111,13 @@ type ArtifactSource interface {
 type Backend interface {
 	FreeBytes(path string) (uint64, error)
 	VerifyCore(ctx context.Context, binaryPath, version string) error
+	CheckConflicts(ctx context.Context, spec EngineSpec) error
 	StartEngine(ctx context.Context, spec EngineSpec) (EngineHandle, error)
 	InstallPolicy(ctx context.Context, spec EngineSpec) error
 	VerifyPolicy(ctx context.Context, spec EngineSpec) error
 	StopEngine(ctx context.Context, handle EngineHandle) error
 	RemovePolicy(ctx context.Context, spec EngineSpec) error
-	RemoveDevice(ctx context.Context, device string) error
+	RemoveDevice(ctx context.Context, spec EngineSpec) error
 }
 
 type EngineHandle interface {

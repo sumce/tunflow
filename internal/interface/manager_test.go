@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sumce/tunflow/internal/core"
 	"github.com/sumce/tunflow/internal/storage"
@@ -46,15 +47,23 @@ func (h *fakeHandle) finish(err error) {
 }
 
 type fakeBackend struct {
-	mu         sync.Mutex
-	handle     *fakeHandle
-	started    []EngineSpec
-	failSource string
-	stopped    int
+	mu                sync.Mutex
+	handle            *fakeHandle
+	started           []EngineSpec
+	failSource        string
+	stopped           int
+	conflictErr       error
+	installCalls      int
+	verifyNeedsRepair bool
 }
 
 func (f *fakeBackend) FreeBytes(string) (uint64, error)                 { return 1 << 40, nil }
 func (f *fakeBackend) VerifyCore(context.Context, string, string) error { return nil }
+func (f *fakeBackend) CheckConflicts(context.Context, EngineSpec) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.conflictErr
+}
 func (f *fakeBackend) StartEngine(_ context.Context, spec EngineSpec) (EngineHandle, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -65,12 +74,21 @@ func (f *fakeBackend) StartEngine(_ context.Context, spec EngineSpec) (EngineHan
 func (f *fakeBackend) InstallPolicy(_ context.Context, spec EngineSpec) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.installCalls++
 	if spec.SourceIP == f.failSource {
 		return errors.New("synthetic policy failure")
 	}
 	return nil
 }
-func (f *fakeBackend) VerifyPolicy(context.Context, EngineSpec) error { return nil }
+func (f *fakeBackend) VerifyPolicy(context.Context, EngineSpec) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.verifyNeedsRepair {
+		f.verifyNeedsRepair = false
+		return errors.New("synthetic missing policy")
+	}
+	return nil
+}
 func (f *fakeBackend) StopEngine(_ context.Context, handle EngineHandle) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -81,7 +99,7 @@ func (f *fakeBackend) StopEngine(_ context.Context, handle EngineHandle) error {
 	return nil
 }
 func (f *fakeBackend) RemovePolicy(context.Context, EngineSpec) error { return nil }
-func (f *fakeBackend) RemoveDevice(context.Context, string) error     { return nil }
+func (f *fakeBackend) RemoveDevice(context.Context, EngineSpec) error { return nil }
 
 func newTestManager(t *testing.T) (*Manager, *fakeBackend) {
 	t.Helper()
@@ -112,8 +130,9 @@ func newTestManager(t *testing.T) (*Manager, *fakeBackend) {
 	backend := &fakeBackend{}
 	manager, err := NewManager(Options{
 		DB: store.DB(), DataDir: dir,
-		Artifacts: &fakeArtifacts{path: gzipPath, artifact: artifact},
-		Backend:   backend,
+		Artifacts:           &fakeArtifacts{path: gzipPath, artifact: artifact},
+		Backend:             backend,
+		PolicyCheckInterval: time.Hour,
 	})
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
@@ -182,5 +201,67 @@ func TestManagerLifecycleAndApplyRollback(t *testing.T) {
 	}
 	if err := manager.Delete(ctx, item.ID); err != nil {
 		t.Fatalf("Delete: %v", err)
+	}
+}
+
+func TestManagerStartRejectsResourceConflict(t *testing.T) {
+	ctx := context.Background()
+	manager, backend := newTestManager(t)
+	if _, err := manager.PrepareCore(ctx, "v1.19.35"); err != nil {
+		t.Fatalf("PrepareCore: %v", err)
+	}
+	item, err := manager.Create(ctx, CreateRequest{
+		Name: "lan-a", SourceIP: "192.168.1.50", Socks5Host: "203.0.113.10", Socks5Port: 1080,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	backend.conflictErr = errors.New("foreign static route in table 2001")
+	if _, err := manager.Start(ctx, item.ID); err == nil {
+		t.Fatal("Start succeeded despite a resource conflict")
+	}
+	if len(backend.started) != 0 {
+		t.Fatalf("engine starts = %d, want 0 on conflict", len(backend.started))
+	}
+	current, ok, err := manager.Get(ctx, item.ID)
+	if err != nil || !ok {
+		t.Fatalf("Get: ok=%v err=%v", ok, err)
+	}
+	if current.State != StateError {
+		t.Errorf("state after conflict = %q, want error", current.State)
+	}
+}
+
+func TestManagerPolicyWatcherReconcilesLostRules(t *testing.T) {
+	ctx := context.Background()
+	manager, backend := newTestManager(t)
+	if _, err := manager.PrepareCore(ctx, "v1.19.35"); err != nil {
+		t.Fatalf("PrepareCore: %v", err)
+	}
+	item, err := manager.Create(ctx, CreateRequest{
+		Name: "lan-a", SourceIP: "192.168.1.50", Socks5Host: "203.0.113.10", Socks5Port: 1080,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := manager.Start(ctx, item.ID); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	manager.mu.Lock()
+	inst := manager.runtime[item.ID]
+	backend.mu.Lock()
+	before := backend.installCalls
+	backend.verifyNeedsRepair = true
+	backend.mu.Unlock()
+	err = manager.reconcilePolicyLocked(ctx, inst)
+	manager.mu.Unlock()
+	if err != nil {
+		t.Fatalf("reconcilePolicyLocked: %v", err)
+	}
+	backend.mu.Lock()
+	after := backend.installCalls
+	backend.mu.Unlock()
+	if after != before+1 {
+		t.Errorf("policy repair attempts = %d, want %d", after, before+1)
 	}
 }

@@ -21,6 +21,8 @@ func (unsupportedBackend) FreeBytes(string) (uint64, error) { return math.MaxUin
 
 func (unsupportedBackend) VerifyCore(context.Context, string, string) error { return unsupported() }
 
+func (unsupportedBackend) CheckConflicts(context.Context, EngineSpec) error { return nil }
+
 func (unsupportedBackend) StartEngine(context.Context, EngineSpec) (EngineHandle, error) {
 	return nil, unsupported()
 }
@@ -33,4 +35,4 @@ func (unsupportedBackend) StopEngine(context.Context, EngineHandle) error { retu
 
 func (unsupportedBackend) RemovePolicy(context.Context, EngineSpec) error { return nil }
 
-func (unsupportedBackend) RemoveDevice(context.Context, string) error { return nil }
+func (unsupportedBackend) RemoveDevice(context.Context, EngineSpec) error { return nil }

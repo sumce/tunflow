@@ -14,8 +14,9 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=tunflow
-PKG_VERSION:=0.1.0-alpha.1
+PKG_VERSION:=0.1.0_alpha1
 PKG_RELEASE:=1
+TUNFLOW_VERSION:=0.1.0-alpha.1
 
 PKG_SOURCE:=tunflow-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/sumce/tunflow/tar.gz/27f850bac89f4040afb9aa19edea392d3d9ce848?
@@ -55,7 +56,7 @@ define Package/tunflow/conffiles
 /etc/config/tunflow
 endef
 
-WEB_DIST_FILE:=tunflow-web-dist-$(PKG_VERSION).tar.gz
+WEB_DIST_FILE:=tunflow-web-dist-$(TUNFLOW_VERSION).tar.gz
 
 define Build/Prepare
 	$(call Build/Prepare/Default)
@@ -74,7 +75,7 @@ define Build/Compile
 	cd $(PKG_BUILD_DIR) && \
 		CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
 		$(TUNFLOW_GO) build -trimpath -buildvcs=false -tags embedweb \
-			-ldflags "-s -w -X main.version=$(PKG_VERSION)" \
+			-ldflags "-s -w -X main.version=$(TUNFLOW_VERSION)" \
 			-o tunflow ./cmd/tunflow
 endef
 

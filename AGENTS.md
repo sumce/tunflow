@@ -15,7 +15,7 @@
 - 仓库：<https://github.com/sumce/tunflow>
 - Go 模块：`github.com/sumce/tunflow`
 - 阶段：**M0 开发基线（已完成）；M1.1-A（发布解析与 `/cores` 版本查询）与 M1.1-B（下载、压缩包校验、任务/工件与 `/cores` 下载交互）已实现**。Go Controller 骨架、SQLite 初始化与 core 表迁移、WebUI、单二进制嵌入、CI 工作流和 OpenWrt 打包骨架已就绪；本地与宿主 Windows 真实下载验证已完成，详见 [Spike 003](docs/spikes/003-core-download-smoke.md)。
-- GitHub Actions 的 WebUI/Go/embedded-binary 三个 job 已在 M0 `main` 上通过（[run 50045193953](https://github.com/sumce/tunflow/actions/runs/50045193953)）；M1.1-B 的 CI（含 `npm test` 与 `go test -race`）以对应 PR 的最新运行结果为准。OpenWrt SDK 打包和设备上的 procd 安装仍待验证，不能提前声称通过。
+- GitHub Actions 的 WebUI/Go/embedded-binary 三个 job 已在 M0 `main` 上通过（[run 50045193953](https://github.com/sumce/tunflow/actions/runs/50045193953)）；M1.1-B 的 CI（含 `npm test`、integration 与 `go test -race`）已在 PR #3 中通过；后续变更以最新 Actions 结果为准。OpenWrt SDK 打包和设备上的 procd 安装仍待验证，不能提前声称通过。
 - 当前 API 包括 `GET /api/v1/health`、`GET /api/v1/system/info`、`GET /api/v1/core/releases/resolve`、`/api/v1/core/downloads`（创建/列表/单任务/取消）、`GET /api/v1/core/artifacts`。没有认证；写端点只接受本机回环且同源（或本机 Vite 开发源）的 JSON 请求；Controller 默认只监听 `127.0.0.1:8080`。
 - 当前没有任何 TUN、策略路由、nftables 或 Mihomo 进程管理实现；内核只做到发布元数据解析、压缩包下载与 SHA-256/gzip 校验，**不执行下载的文件**，安装/激活/切换/回滚/自动更新与 Engine 生命周期仍未实现。
 - 下一阶段是 **M1 其余部分**：单接口配置到流量、内核安装/激活/回滚、Engine 协调、策略路由与配置事务。详见 [路线图](docs/roadmap.md)。

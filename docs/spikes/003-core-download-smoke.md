@@ -104,5 +104,5 @@
 - **OpenWrt 设备运行本轮下载校验：未执行。** 可用测试机为 OpenWrt 25.12.6 x86_64（8 GiB 内存，`/tmp` 为 tmpfs 约 3.9 GiB），没有 Go 工具链；从测试机实测 GitHub Release 资产下载速度约 4.8 KB/s（`curl` 30 秒仅取得约 0.14 MB），从开发机向测试机传输约 19 MB 的内嵌二进制同样受链路带宽限制，无法在合理时间内完成本轮真实下载或二进制部署。该环境未做任何配置修改，临时目录已清理；不以离线或 Windows 宿主结果替代 OpenWrt 结论。
 - **ARM64 真实运行：未执行**（仅交叉编译与 amd64 主机下载 arm64 压缩包验证，未在 ARM64 CPU 上运行 Controller 或内核）。
 - **安装、激活、切换、回滚、`mihomo -v` 执行、自动更新策略、Engine/TUN/路由/防火墙：未实现、未验证**（属于后续阶段）。
-- **竞态检测：** 本机 Windows 无 C 编译器（`CGO_ENABLED=0`、无 gcc），无法在本地运行 `go test -race`；CI 的 Go job 已加入 `CGO_ENABLED=1 go test -race ./internal/core ./internal/storage ./internal/api ./internal/server` 步骤，结果以对应 PR 的 CI 为准。
+- **竞态检测：** 本机 Windows 无 C 编译器（`CGO_ENABLED=0`、无 gcc），无法在本地运行 `go test -race`；CI 的 Go job 已加入 `CGO_ENABLED=1 go test -race ./internal/core ./internal/storage ./internal/api ./internal/server` 步骤，本 PR 的 GitHub Actions 中该步骤已通过。
 - 未做与 OpenClash 的性能对比（本轮不测 TUN/代理吞吐，也不作对比结论）。

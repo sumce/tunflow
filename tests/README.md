@@ -1,6 +1,6 @@
 # TunFlow 测试指南与集成测试计划
 
-> 状态：开发基线 v0.1；M1.1-B（内核下载/校验/工件）已集成，离线自动化测试与宿主 Windows 真实下载联调通过（2026-12-17）；问题 1（`List` 瞬时快照）已修复并有回归测试；CI 已配置集成测试与 race 集成测试。OpenWrt 未执行，本地 `-race` 未执行
+> 状态：开发基线 v0.1；M1.1-B（内核下载/校验/工件）已集成，离线自动化测试与宿主 Windows 真实下载联调通过（2026-12-17）；问题 1（`List` 瞬时快照）已修复并有回归测试；CI 已配置集成测试与 race 集成测试并已在本 PR 的 Actions 通过。OpenWrt 未执行，本地 `-race` 未执行
 > 更新日期：2026-12-17
 
 本目录用于存放**跨包/端到端集成测试**与测试计划。开发基线阶段已经落地的自动化测试位于各 Go 包内（`*_test.go`），本文件说明现有覆盖范围、运行方式、测试约定，以及后续集成测试的规划。
@@ -30,7 +30,7 @@ go build ./cmd/tunflow
 
 2026-12-17 第二轮实际执行结果（工作树基于 `00eeaab` + 未提交 M1.1-B 改动）：`gofmt -l cmd internal tests web` 无输出；`go test -count=1 ./...` 全部通过（`cmd/tunflow`、`internal/api`、`internal/core`、`internal/server`、`internal/storage`、`internal/webui`）；`go vet ./...`、`go vet -tags integration ./tests/integration/...` 无输出；`CGO_ENABLED=0 go build -o bin/tunflow-test.exe ./cmd/tunflow` 退出码 0，产物已删除；`go test -tags integration -count=1 ./tests/integration/...` 通过；`-race` 因本机无 C 编译器（`gcc` 不在 PATH）未执行。Web：`npm.cmd test` 32 项通过、`npm.cmd run lint` 0 errors/warnings、`npm.cmd run typecheck` 与 `npm.cmd run build` 通过。宿主 Windows 真实下载联调结果与 OpenWrt 未执行原因见 [M1.1-B 验收清单](M1.1-B-acceptance.md) 第 3 节与 [Spike 003](../docs/spikes/003-core-download-smoke.md)。
 
-2026-12-17 第三轮（问题 1 修复后）复跑结果：`gofmt -l cmd internal tests web` 无输出；`go test -count=1 ./...` 通过；`go test -tags integration -count=1 ./tests/integration/...` 通过（8 顶层/47 子测试）；`go vet ./...` 无输出；`go test -count=1 -run TestDownloadManagerListSnapshotDoesNotSplitCompletion -v ./internal/core` 通过（0.10 s）。CI Go job 现配置 `go test -tags integration ./tests/integration/...`、`CGO_ENABLED=1 go test -race ./internal/core ./internal/storage ./internal/api ./internal/server` 与 `CGO_ENABLED=1 go test -race -tags integration ./tests/integration/...`；CI 结果待对应 PR。本地仍无 C 编译器，未执行 `-race`，不能声称竞态检查已在本地通过。
+2026-12-17 第三轮（问题 1 修复后）复跑结果：`gofmt -l cmd internal tests web` 无输出；`go test -count=1 ./...` 通过；`go test -tags integration -count=1 ./tests/integration/...` 通过（8 顶层/47 子测试）；`go vet ./...` 无输出；`go test -count=1 -run TestDownloadManagerListSnapshotDoesNotSplitCompletion -v ./internal/core` 通过（0.10 s）。CI Go job 现配置 `go test -tags integration ./tests/integration/...`、`CGO_ENABLED=1 go test -race ./internal/core ./internal/storage ./internal/api ./internal/server` 与 `CGO_ENABLED=1 go test -race -tags integration ./tests/integration/...`；CI 已在本 PR 的 Actions 通过。本地仍无 C 编译器，未执行 `-race`，不能声称竞态检查已在本地通过。
 
 补充验证（建议在提交前执行）：
 
@@ -140,7 +140,7 @@ go test -tags embedweb ./...
 | core（下载器/管理器） | `internal/core/downloader.go`、`manager.go` 及 `downloader_test.go`（31 项）、`manager_test.go`（15 项，含 `TestDownloadManagerListSnapshotDoesNotSplitCompletion`） | 状态机 resolving/downloading/verifying、进度与 `bytesTotal=null`、复用、409 busy、取消等待与幂等、请求结束不取消、重启 `interrupted`、错误码映射、gzip/大小/摘要/磁盘不足、路径安全、`List` 快照一致性 | 已集成，`go test ./...` 通过；问题 1（`List` 瞬时快照）已修复并回归通过；`-race` 本地未执行（无 C 编译器），CI 已配置 |
 | storage | `internal/storage/core_store.go`、`core_tasks.go`、`core_artifacts.go` 及 `core_*_test.go`、`storage_test.go` | v1 数据保留、任务/工件 CRUD 与上限、`MarkInterruptedTasks`、`Recover`、暂存/原子提交/孤儿清理、路径与符号链接校验、权限、空间检查 | 已集成，`go test ./...` 通过；`-race` 本地未执行，CI 已配置 |
 | api/server | `internal/api/downloads.go`、`downloads_test.go`、`internal/server/downloads_test.go` 等 | 下载/工件 HTTP 契约、状态码与 `Location`、400/403/404/409/500、Origin/Content-Type/Host/Vite 源写保护、严格 JSON、请求结束不取消、响应不含 URL/Token/路径 | 已集成，`go test ./...` 通过 |
-| integration | `tests/integration`（`//go:build integration`） | manager + storage + downloader + API 与本地 `httptest` 源的完整下载、重启恢复、迁移保留、复用/忙/取消/竞态、v1 升级、HTTP 写保护 | 已补充 7 个 Go 文件、8 个顶层测试（47 个子测试），`go test -tags integration ./tests/integration/...` 通过；默认 `go test ./...` 不编译/执行；CI 已配置普通集成测试与 `-race -tags integration`（结果待 CI；本地 `-race` 未执行） |
+| integration | `tests/integration`（`//go:build integration`） | manager + storage + downloader + API 与本地 `httptest` 源的完整下载、重启恢复、迁移保留、复用/忙/取消/竞态、v1 升级、HTTP 写保护 | 已补充 7 个 Go 文件、8 个顶层测试（47 个子测试），`go test -tags integration ./tests/integration/...` 通过；默认 `go test ./...` 不编译/执行；CI 已配置普通集成测试与 `-race -tags integration`（CI 已在本 PR 的 Actions 通过；本地 `-race` 未执行） |
 
 > 集成后说明（2026-12-17）：共享工作区仍处于未提交状态（`git log -1` 为 `00eeaab`，M1.1-B 改动未提交）。D 第二轮已按实际文件复核并执行；逐项通过/证据见验收清单，发现的问题与未执行项见复查清单“问题”与验收清单 §7。
 
@@ -169,7 +169,7 @@ go test -tags integration ./tests/integration/...
 go vet -tags integration ./tests/integration/...
 ```
 
-CI Go job 现执行 `go test ./...`、`go test -tags integration ./tests/integration/...`，以及 `CGO_ENABLED=1 go test -race ./internal/core ./internal/storage ./internal/api ./internal/server` 与 `CGO_ENABLED=1 go test -race -tags integration ./tests/integration/...`（结果待对应 PR）；M1.1-B 的测试不得破坏默认离线约定。
+CI Go job 现执行 `go test ./...`、`go test -tags integration ./tests/integration/...`，以及 `CGO_ENABLED=1 go test -race ./internal/core ./internal/storage ./internal/api ./internal/server` 与 `CGO_ENABLED=1 go test -race -tags integration ./tests/integration/...`（CI 已在本 PR 的 Actions 通过）；M1.1-B 的测试不得破坏默认离线约定。
 
 ### 4.4 集成后勾选（2026-12-17 第三轮更新）
 
@@ -182,7 +182,7 @@ CI Go job 现执行 `go test ./...`、`go test -tags integration ./tests/integra
 - [ ] 真实环境联调按 [M1.1-B 验收清单](M1.1-B-acceptance.md) 第 3 节记录；网络受限项明确标为未验证——宿主 Windows 真实下载联调已通过（D 复跑核心步骤 + Spike 003）；**OpenWrt 未执行**（原因见验收清单 §3.4），此项保持未勾选
 - [x] 性能数据只在真实环境按口径记录并注明环境，不写成结论性承诺——宿主 Windows 单次记录见 Spike 003 §3.4 与验收清单 §4；OpenWrt/ARM64 未记录
 
-剩余未勾选项仅为 OpenWrt 真实设备联调；不得以宿主 Windows 结果替代。问题 1 已修复；本地仅 `-race` 未执行（CI 已配置，结果待 PR）。
+剩余未勾选项仅为 OpenWrt 真实设备联调；不得以宿主 Windows 结果替代。问题 1 已修复；本地仅 `-race` 未执行（CI 已配置并已在本 PR 的 Actions 通过）。
 
 ## 5. 后续目录规划
 
@@ -197,4 +197,4 @@ CI Go job 现执行 `go test ./...`、`go test -tags integration ./tests/integra
 - `-tags embedweb` 构建依赖 `web/dist`（该目录不入库）。已在本地用真实 `web/dist` 验证 `go build -tags embedweb`、`-tags embedweb` 下的 `go test`/`go vet`、嵌入二进制的 `/`、`/assets/*`、SPA 深链、API 404 与 `-web-dir` 覆盖，并用隔离副本验证了不同嵌入资源内容下的行为；CI 需先构建前端 artifact 才能重复该构建。未在 OpenWrt 目标设备上验证嵌入二进制。
 - 单实例多进程同时迁移同一 SQLite 文件不做支持承诺（架构假设由 procd 管理单实例）；并发迁移的幂等逻辑已实现，但未做多进程压力测试。
 - SSE/WebSocket、认证、业务端点与真实内核更新均尚未实现，暂无可执行的集成测试。
-- M1.1-B（下载/校验/工件）离线测试已在 2026-12-17 第二/三轮通过；问题 1（`List` 瞬时快照）已修复并有回归测试；宿主 Windows 真实下载联调通过（D 复跑核心步骤与 [Spike 003](../docs/spikes/003-core-download-smoke.md)）。**OpenWrt 真实设备未执行**（无 Go 工具链、下载带宽受限，详见 Spike 003 §5），ARM64 真实运行未执行；本地 `-race` 因无 C 编译器未执行；CI 已配置 integration 与 `-race`（core/storage/api/server 与 integration）步骤，结果待对应 PR；真实磁盘写满未执行（仅注入测试）；`ListArtifacts` 每次重算 SHA-256 的低风险性能观察见验收清单 §7.2。
+- M1.1-B（下载/校验/工件）离线测试已在 2026-12-17 第二/三轮通过；问题 1（`List` 瞬时快照）已修复并有回归测试；宿主 Windows 真实下载联调通过（D 复跑核心步骤与 [Spike 003](../docs/spikes/003-core-download-smoke.md)）。**OpenWrt 真实设备未执行**（无 Go 工具链、下载带宽受限，详见 Spike 003 §5），ARM64 真实运行未执行；本地 `-race` 因无 C 编译器未执行；CI 已配置 integration 与 `-race`（core/storage/api/server 与 integration）步骤，CI 已在本 PR 的 Actions 通过；真实磁盘写满未执行（仅注入测试）；`ListArtifacts` 每次重算 SHA-256 的低风险性能观察见验收清单 §7.2。

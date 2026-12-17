@@ -258,6 +258,13 @@ func (m *Manager) nodeReferenced(ctx context.Context, id string) (bool, error) {
 		WHERE exit_mode = 'node' AND node_id = ?`, id).Scan(&exists); err != nil {
 		return false, fmt.Errorf("subscription: check node reference: %w", err)
 	}
+	if exists > 0 {
+		return true, nil
+	}
+	if err := m.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_guards
+		WHERE node_id = ?`, id).Scan(&exists); err != nil {
+		return false, fmt.Errorf("subscription: check node guard: %w", err)
+	}
 	return exists > 0, nil
 }
 
@@ -281,8 +288,15 @@ func (m *Manager) TestNodeDelay(ctx context.Context, id string) (DelayResult, er
 	defer cancel()
 	delay, err := tester.TestNodeDelay(probeCtx, node)
 	if err != nil {
-		if errors.Is(err, ErrCoreNotPrepared) {
+		switch {
+		case errors.Is(err, ErrCoreNotPrepared):
 			return DelayResult{}, err
+		case errors.Is(err, ErrDelayTimeout):
+			return DelayResult{}, &safeError{kind: ErrDelayTimeout, message: "node delay test timed out"}
+		case errors.Is(err, context.DeadlineExceeded):
+			return DelayResult{}, &safeError{kind: ErrDelayTimeout, message: "node delay test timed out"}
+		case errors.Is(err, ErrDelayUnavailable):
+			return DelayResult{}, &safeError{kind: ErrDelayUnavailable, message: "node proxy is unavailable"}
 		}
 		return DelayResult{}, &safeError{kind: ErrDelayFailed, message: "node delay test failed"}
 	}

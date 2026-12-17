@@ -6,6 +6,7 @@ import {
   Pencil,
   Play,
   RefreshCw,
+  RotateCw,
   Square,
   Trash2,
   Waypoints,
@@ -17,18 +18,22 @@ import { Button } from '../components/ui/Button'
 import { PageHeader } from '../components/ui/PageHeader'
 import { Panel } from '../components/ui/Panel'
 import { buttonStyles } from '../components/ui/buttonStyles'
+import { InterfaceDiagnosticsPanel } from '../components/interfaces/InterfaceDiagnosticsPanel'
 import { useI18n } from '../i18n/useI18n'
 import { fetchCoreArtifacts, type CoreArtifact } from '../lib/core-downloads'
 import {
   createInterface,
   deleteInterface,
+  diagnoseInterface,
   fetchCoreRuntime,
   fetchInterfaces,
   prepareCore,
+  restartInterface,
   startInterface,
   stopInterface,
   updateInterface,
   type CoreRuntimeStatus,
+  type InterfaceDiagnostics,
   type InterfaceExitMode,
   type InterfaceInput,
   type VirtualInterface,
@@ -74,6 +79,7 @@ export function InterfacesPage() {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [diagnostics, setDiagnostics] = useState<InterfaceDiagnostics | null>(null)
 
   const errorText = useCallback(
     (kind: string) => {
@@ -92,6 +98,10 @@ export function InterfacesPage() {
           return t('interfaces.errorKind.node_in_use')
         case 'core_not_prepared':
           return t('interfaces.errorKind.core_not_prepared')
+        case 'apply_failed_restored':
+          return t('interfaces.errorKind.apply_failed_restored')
+        case 'rollback_failed':
+          return t('interfaces.errorKind.rollback_failed')
         case 'internal_error':
           return t('interfaces.errorKind.internal_error')
         case 'timeout':
@@ -109,6 +119,7 @@ export function InterfacesPage() {
 
   const load = useCallback(async (showSpinner = true) => {
     if (showSpinner) setLoading(true)
+    setDiagnostics(null)
     try {
       const [nextItems, nextRuntime, nextArtifacts, nextNodes] = await Promise.all([
         fetchInterfaces(),
@@ -158,12 +169,31 @@ export function InterfacesPage() {
     }
   }, [errorText, t])
 
-  const run = async (key: string, action: () => Promise<unknown>) => {
+  const diagnose = async (id: string) => {
+    setBusy(`diagnose:${id}`)
+    setError(null)
+    try {
+      setDiagnostics(await diagnoseInterface(id))
+    } catch (err) {
+      setDiagnostics(null)
+      setError(t('interfaces.error.action', { kind: errorText(errorKind(err)) }))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const run = async (
+    key: string,
+    action: () => Promise<unknown>,
+    diagnoseAfter = false,
+  ) => {
     setBusy(key)
     setError(null)
+    setDiagnostics(null)
     let failure: string | null = null
+    let result: unknown
     try {
-      await action()
+      result = await action()
     } catch (err) {
       failure = t('interfaces.error.action', { kind: errorText(errorKind(err)) })
     }
@@ -171,7 +201,17 @@ export function InterfacesPage() {
     // Reload the real list after every mutation; keep the action error visible
     // even when the reload itself succeeds.
     await load(false)
-    if (failure) setError(failure)
+    if (failure) {
+      setError(failure)
+      return
+    }
+    if (diagnoseAfter) {
+      const id =
+        typeof result === 'object' && result !== null && 'id' in result
+          ? String((result as { id: unknown }).id)
+          : null
+      if (id) void diagnose(id)
+    }
   }
 
   const prepare = () => {
@@ -205,14 +245,13 @@ export function InterfacesPage() {
       input.socks5Password = form.socks5Password
     }
     void run('submit', async () => {
-      if (editing) {
-        await updateInterface(editing.id, input)
-      } else {
-        await createInterface(input)
-      }
+      const result = editing
+        ? await updateInterface(editing.id, input)
+        : await createInterface(input)
       setEditing(null)
       setForm(EMPTY_FORM)
-    })
+      return result
+    }, editing?.state === 'running')
   }
 
   const beginEdit = (item: VirtualInterface) => {
@@ -281,22 +320,34 @@ export function InterfacesPage() {
             <div>
               <h2 className="text-base font-semibold">{t('interfaces.core.title')}</h2>
               <p className="mt-1 text-sm text-muted">
-                {runtime?.ready
-                  ? t('interfaces.core.ready', { version: runtime.version, arch: runtime.arch })
-                  : t('interfaces.core.notReady')}
+                {runtime?.running
+                  ? t('interfaces.core.running', {
+                      version: runtime.runningVersion,
+                      count: runtime.runningInterfaces,
+                    })
+                  : runtime?.ready
+                    ? t('interfaces.core.ready', { version: runtime.version, arch: runtime.arch })
+                    : t('interfaces.core.notReady')}
               </p>
+              {runtime?.ready && !runtime.running ? (
+                <p className="mt-1 text-xs text-muted">
+                  {t('interfaces.core.notRunning')}
+                </p>
+              ) : null}
               {!runtime?.ready ? (
                 <p className="mt-1 text-xs text-muted">{t('interfaces.core.prepareHint')}</p>
               ) : null}
             </div>
           </div>
-          <Button
-            variant="primary"
-            onClick={prepare}
-            disabled={loading || busy !== null || artifacts.length === 0}
-          >
-            {busy === 'prepare' ? t('common.loading') : t('interfaces.core.prepare')}
-          </Button>
+          {!runtime?.ready ? (
+            <Button
+              variant="primary"
+              onClick={prepare}
+              disabled={loading || busy !== null || artifacts.length === 0}
+            >
+              {busy === 'prepare' ? t('common.loading') : t('interfaces.core.prepare')}
+            </Button>
+          ) : null}
         </div>
       </Panel>
 
@@ -338,7 +389,7 @@ export function InterfacesPage() {
                 {t(stateKey)}
               </Badge>
             </div>
-            <dl className="mt-4 grid gap-2 text-sm sm:grid-cols-2">
+            <dl className="mt-4 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
               <div className="flex justify-between gap-3 border-b border-border/50 py-1.5">
                 <dt className="text-muted">{t('interfaces.detail.exitMode')}</dt>
                 <dd>
@@ -378,6 +429,13 @@ export function InterfacesPage() {
                 {t('interfaces.error.last', { error: item.lastError })}
               </p>
             ) : null}
+            {item.state !== 'stopped' ? (
+              <InterfaceDiagnosticsPanel
+                diagnostics={diagnostics}
+                busy={busy === `diagnose:${item.id}`}
+                onDiagnose={() => void diagnose(item.id)}
+              />
+            ) : null}
             <div className="mt-4 flex flex-wrap gap-2">
               {item.state === 'running' ? (
                 <Button
@@ -394,12 +452,31 @@ export function InterfacesPage() {
                   variant="primary"
                   size="sm"
                   disabled={busy !== null || !runtime?.ready}
-                  onClick={() => void run(`start:${item.id}`, () => startInterface(item.id))}
+                  onClick={() =>
+                    void run(`start:${item.id}`, () => startInterface(item.id), true)
+                  }
                 >
                   <Play className="h-3.5 w-3.5" aria-hidden="true" />
                   {t('interfaces.action.start')}
                 </Button>
               )}
+              {item.state === 'running' ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={busy !== null}
+                  onClick={() =>
+                    void run(
+                      `restart:${item.id}`,
+                      () => restartInterface(item.id),
+                      true,
+                    )
+                  }
+                >
+                  <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  {t('interfaces.action.restart')}
+                </Button>
+              ) : null}
               <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => beginEdit(item)}>
                 <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                 {t('interfaces.action.edit')}
@@ -423,6 +500,11 @@ export function InterfacesPage() {
           <h2 className="text-base font-semibold">
             {editing ? t('interfaces.form.editTitle') : t('interfaces.form.title')}
           </h2>
+          {editing?.state === 'running' ? (
+            <p className="mt-2 text-sm leading-6 text-muted">
+              {t('interfaces.form.runningNote')}
+            </p>
+          ) : null}
           <form className="mt-4 grid gap-4 sm:grid-cols-2" onSubmit={submit}>
             <label className="flex flex-col gap-1.5 text-sm">
               <span>{t('interfaces.name')}</span>

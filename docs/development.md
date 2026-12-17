@@ -2,9 +2,9 @@
 
 > 状态：0.1.0-alpha.2
 > 更新日期：2026-12-18
-> 相关文档：[README](../README.md)、[架构设计](architecture.md)、[路线图](roadmap.md)、[贡献指南](../CONTRIBUTING.md)、[OpenAPI 契约](../api/openapi.yaml)
+> 相关文档：[README](../README.md)、[架构设计](architecture.md)、[路线图](roadmap.md)、[快速开始](getting-started.md)、[接口切换事务 ADR](adr/0004-interface-switch-transactions.md)、[贡献指南](../CONTRIBUTING.md)、[OpenAPI 契约](../api/openapi.yaml)
 
-本文档说明如何在本地开发、构建和测试 TunFlow，以及连接 OpenWrt 测试环境调试时必须遵守的安全注意事项。当前 alpha.2 已包含单接口 TUN/SOCKS5/节点运行时、订阅/节点管理和真实 WebUI 页面；多接口、代理组与完整内核更新策略仍在后续里程碑中，请以实际代码和 CI 为准并同步更新本文档。
+本文档说明如何在本地开发、构建和测试 TunFlow，以及连接 OpenWrt 测试环境调试时必须遵守的安全注意事项。当前 alpha.2 已包含单接口 TUN/SOCKS5/节点运行时、订阅/节点管理、接口切换保护/诊断、首次使用引导和真实 WebUI 页面；多接口、代理组与完整内核更新策略仍在后续里程碑中，请以实际代码和 CI 为准并同步更新本文档。
 
 ## 1. 环境要求
 
@@ -82,7 +82,7 @@ npm run dev
 
 - Vite 开发服务器默认监听 `5173` 端口（端口被占用时 Vite 可能自动选择下一个可用端口，以终端输出为准）。
 - 开发服务器将 `/api` 代理到 `http://127.0.0.1:8080`。**请先启动 Controller**，否则概览页会显示 Controller 离线（这是如实反映状态，不是错误）。
-- 打开 <http://localhost:5173>：概览页请求 `/api/v1/health` 并显示连接状态；其余功能页当前为规划中占位。
+- 打开 <http://localhost:5173>：概览页请求 `/api/v1/health` 并显示连接状态和首次使用进度；接口、订阅、节点、内核管理页读取真实 Controller 数据，拓扑与监控诊断页明确标记为示意/规划中。
 - 如果修改了后端监听端口，需要同步调整 `web/vite.config.ts` 中的代理目标（`API_PROXY_TARGET`，默认 `http://127.0.0.1:8080`）；否则 `/api` 请求会发往错误端口。
 - 可用 `npm run preview` 在 `4173` 端口预览构建产物（同样将 `/api` 代理到 `http://127.0.0.1:8080`，并支持 SPA 路由回退）。
 - WebUI 使用 `BrowserRouter` history 路由；直接访问或刷新 `/interfaces`、`/topology` 等深链需要 SPA 回退。Vite dev/preview 已支持该回退，Controller 托管时也会把未知的非 `/api` 路径回退到 `index.html`。
@@ -145,6 +145,17 @@ go run ./cmd/tunflow
 curl http://127.0.0.1:8080/api/v1/health
 curl http://127.0.0.1:8080/api/v1/system/info
 ```
+
+当前新增的接口相关端点：
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| `GET` | `/api/v1/core/runtime` | 已准备内核、架构和真实运行状态（`running`/`runningInterfaces`/`runningVersion`） |
+| `POST` | `/api/v1/interfaces/{id}/restart` | 以当前配置重启接口 |
+| `GET` | `/api/v1/interfaces/{id}/diagnostics` | 分层检查内核、TUN、策略路由、nftables、firewall4、出口连通性和代理出网 |
+| `POST` | `/api/v1/nodes/{id}/delay` | 节点延迟检测；超时与不可用分别返回 `delay_timeout`/`delay_unavailable` |
+
+运行中切换节点或 SOCKS5 配置时，候选配置会先启动并验证，再提交接口行；旧/新节点由 `node_guards` 保护，切换和回滚不依赖 HTTP 请求的取消。具体设计与失败语义见 [ADR-0004](adr/0004-interface-switch-transactions.md)。
 
 ## 5. 构建
 
@@ -248,6 +259,13 @@ CI 定义在 [.github/workflows/ci.yml](../.github/workflows/ci.yml)，在 `push
 - 离线自动化：`go test -count=1 ./...`（含 core/config、storage、api、server 与 cmd）；`go test -tags integration ./tests/integration/...` 运行跨包集成测试（若已补充）；前端 `cd web && npm test`。
 - 手工/真实网络：按 [tests/M1.1-B-acceptance.md](../tests/M1.1-B-acceptance.md) 的 §3 在隔离数据目录完成版本解析、下载、独立字节数/SHA-256 核对、刷新、重启、取消/重试与错误提示，并记录环境与脱敏结果；本轮宿主 Windows 记录见 [Spike 003](spikes/003-core-download-smoke.md)。OpenWrt 设备运行本轮未执行，不得在缺少记录时宣称已通过。
 
+### 6.6 单接口切换与诊断回归
+
+- `go test -count=1 ./internal/interface` 覆盖运行中切换的并发节点保护、请求取消后回滚、候选数据库写入失败后的回滚、回滚失败分类、重启和诊断分层。
+- `go test -count=1 ./internal/api` 覆盖接口诊断/重启端点、`apply_failed_restored`/`rollback_failed` 和节点延迟错误码。
+- `go test -count=1 ./internal/storage` 覆盖 v5 `node_guards` 迁移、删除保护，以及既有数据库升级。
+- 这些测试只使用本地 `httptest`/临时 SQLite/模拟后端，不依赖真实设备、真实订阅或外网。真实 OpenWrt 上的 TUN、策略路由、fw4、实际设备出网和重启恢复仍必须按 [快速开始](getting-started.md) 与 OpenWrt 验收清单执行。
+
 ## 7. 仓库结构
 
 ```text
@@ -302,6 +320,8 @@ CI 定义在 [.github/workflows/ci.yml](../.github/workflows/ci.yml)，在 `push
 ## 9. OpenWrt 测试环境调试安全注意事项
 
 后续 M1+ 的 TUN、策略路由、nftables、Mihomo 与内核更新必须在真实 OpenWrt 测试环境验证。实验环境参考 [Spike 001](spikes/001-tun-runtime.md)（OpenWrt 25.12.6 x86_64 虚拟机，4 vCPU / 8 GiB，overlay 约 86 MiB，Mihomo v1.19.35），但请以你当前使用的测试环境为准。
+
+安装、升级到首次代理上网的用户步骤见 [快速开始](getting-started.md)；本文档只记录开发和调试注意事项。不要把测试环境地址、订阅或节点凭据写入该文档或仓库。
 
 ### 9.1 环境与访问
 

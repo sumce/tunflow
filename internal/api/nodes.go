@@ -235,6 +235,10 @@ func (h *handler) writeNodeError(w http.ResponseWriter, r *http.Request, err err
 		writeJSON(w, http.StatusConflict, ErrorResponse{Error: "node_managed", Message: "only manually added nodes can be removed"})
 	case errors.Is(err, subscription.ErrCoreNotPrepared):
 		writeJSON(w, http.StatusConflict, ErrorResponse{Error: "core_not_prepared", Message: "prepare a verified Mihomo core first"})
+	case errors.Is(err, subscription.ErrDelayTimeout):
+		writeJSON(w, http.StatusGatewayTimeout, ErrorResponse{Error: "delay_timeout", Message: "node delay check timed out"})
+	case errors.Is(err, subscription.ErrDelayUnavailable):
+		writeJSON(w, http.StatusBadGateway, ErrorResponse{Error: "delay_unavailable", Message: "node proxy is unavailable"})
 	case errors.Is(err, subscription.ErrDelayFailed):
 		writeJSON(w, http.StatusBadGateway, ErrorResponse{Error: "delay_failed", Message: "node delay check failed"})
 	default:

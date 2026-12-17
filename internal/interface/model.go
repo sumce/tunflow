@@ -44,6 +44,14 @@ var (
 	ErrCoreNotReady = errors.New("interface: core runtime is not prepared")
 	ErrBackend      = errors.New("interface: runtime backend failed")
 	ErrBusy         = errors.New("interface: runtime operation already in progress")
+	// ErrApplyFailed reports that a running interface rejected the candidate
+	// configuration but the previous configuration was restored and is
+	// running again. ErrRollbackFailed reports the worse case where the
+	// previous configuration could not be restored. Both are mapped to
+	// explicit API errors so a failed switch is never presented as a generic
+	// internal error.
+	ErrApplyFailed    = errors.New("interface: apply failed; previous configuration restored")
+	ErrRollbackFailed = errors.New("interface: previous configuration could not be restored")
 )
 
 var (
@@ -104,9 +112,46 @@ type UpdateRequest struct {
 // RuntimeStatus reports the prepared Mihomo executable for the current host
 // architecture. It never exposes filesystem paths.
 type RuntimeStatus struct {
-	Ready   bool   `json:"ready"`
-	Version string `json:"version"`
-	Arch    string `json:"arch"`
+	Ready             bool   `json:"ready"`
+	Version           string `json:"version"`
+	Arch              string `json:"arch"`
+	Running           bool   `json:"running"`
+	RunningInterfaces int    `json:"runningInterfaces"`
+	RunningVersion    string `json:"runningVersion"`
+}
+
+// Diagnostic states are intentionally distinct from the interface lifecycle
+// state. "running" only means the engine and policy were applied; it does not
+// prove that the selected exit can carry traffic.
+const (
+	DiagnosticOK      = "ok"
+	DiagnosticFailed  = "failed"
+	DiagnosticSkipped = "skipped"
+
+	DiagnosticOverallStopped  = "stopped"
+	DiagnosticOverallHealthy  = "healthy"
+	DiagnosticOverallDegraded = "degraded"
+	DiagnosticOverallFailed   = "failed"
+)
+
+// DiagnosticCheck is one live observation for an interface. Status is "ok",
+// "failed" or "skipped"; Message only carries safe, user-facing text.
+type DiagnosticCheck struct {
+	ID        string `json:"id"`
+	Status    string `json:"status"`
+	Message   string `json:"message"`
+	LatencyMs *int   `json:"latencyMs,omitempty"`
+}
+
+// Diagnostics separates the runtime pieces (engine, TUN, policy routing,
+// nftables, firewall4) from exit connectivity and an actual HTTP request
+// through the exit. Overall is healthy only when every required check is ok.
+type Diagnostics struct {
+	InterfaceID string            `json:"interfaceId"`
+	State       string            `json:"state"`
+	Overall     string            `json:"overall"`
+	CheckedAt   time.Time         `json:"checkedAt"`
+	Checks      []DiagnosticCheck `json:"checks"`
 }
 
 // ArtifactSource is implemented by storage.CoreStore. Only verified official
@@ -152,6 +197,7 @@ type Backend interface {
 	InstallPolicy(ctx context.Context, spec EngineSpec) error
 	RepairPolicy(ctx context.Context, spec EngineSpec) error
 	VerifyPolicy(ctx context.Context, spec EngineSpec) error
+	DiagnosePolicy(ctx context.Context, spec EngineSpec) []DiagnosticCheck
 	StopEngine(ctx context.Context, handle EngineHandle) error
 	RemovePolicy(ctx context.Context, spec EngineSpec) error
 	RemoveDevice(ctx context.Context, spec EngineSpec) error

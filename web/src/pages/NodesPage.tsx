@@ -63,6 +63,10 @@ export function NodesPage() {
           return t('nodes.errorKind.node_managed')
         case 'core_not_prepared':
           return t('nodes.errorKind.core_not_prepared')
+        case 'delay_timeout':
+          return t('nodes.errorKind.delay_timeout')
+        case 'delay_unavailable':
+          return t('nodes.errorKind.delay_unavailable')
         case 'delay_failed':
           return t('nodes.errorKind.delay_failed')
         case 'internal_error':

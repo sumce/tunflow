@@ -33,6 +33,16 @@ func (unsupportedBackend) RepairPolicy(context.Context, EngineSpec) error { retu
 
 func (unsupportedBackend) VerifyPolicy(context.Context, EngineSpec) error { return unsupported() }
 
+func (unsupportedBackend) DiagnosePolicy(context.Context, EngineSpec) []DiagnosticCheck {
+	return []DiagnosticCheck{
+		{ID: "tun", Status: DiagnosticSkipped, Message: "TUN diagnostics require Linux"},
+		{ID: "policyRule", Status: DiagnosticSkipped, Message: "policy routing diagnostics require Linux"},
+		{ID: "policyRoute", Status: DiagnosticSkipped, Message: "policy routing diagnostics require Linux"},
+		{ID: "nftables", Status: DiagnosticSkipped, Message: "nftables diagnostics require Linux"},
+		{ID: "firewall4", Status: DiagnosticSkipped, Message: "firewall4 diagnostics require Linux"},
+	}
+}
+
 func (unsupportedBackend) StopEngine(context.Context, EngineHandle) error { return nil }
 
 func (unsupportedBackend) RemovePolicy(context.Context, EngineSpec) error { return nil }

@@ -41,6 +41,8 @@ var (
 	ErrNodeManaged          = errors.New("node: managed by a subscription")
 	ErrCoreNotPrepared      = errors.New("node: core runtime is not prepared")
 	ErrDelayFailed          = errors.New("node: delay test failed")
+	ErrDelayTimeout         = errors.New("node: delay test timed out")
+	ErrDelayUnavailable     = errors.New("node: proxy is unavailable")
 )
 
 var (

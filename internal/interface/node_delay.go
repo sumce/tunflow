@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -16,6 +17,14 @@ import (
 )
 
 const delayTargetURL = "https://www.gstatic.com/generate_204"
+
+var (
+	// ErrProbeTimeout and ErrProbeUnavailable let the manager translate an
+	// actual Mihomo probe failure into a stable user-facing reason instead of
+	// collapsing every failure into one generic error.
+	ErrProbeTimeout     = errors.New("interface: node probe timed out")
+	ErrProbeUnavailable = errors.New("interface: node probe unavailable")
+)
 
 // TestNodeDelay performs a real Mihomo delay check for one manual or
 // subscription node. It prepares the verified runtime if necessary, starts a
@@ -97,7 +106,17 @@ func (m *Manager) TestNodeDelay(ctx context.Context, node subscription.Node) (in
 	}
 	delay, err := m.delay.ProbeNode(ctx, spec)
 	if err != nil {
-		return 0, fmt.Errorf("%w: %v", subscription.ErrDelayFailed, err)
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		switch {
+		case errors.Is(err, ErrProbeTimeout) || errors.Is(err, context.DeadlineExceeded):
+			return 0, fmt.Errorf("%w: %v", subscription.ErrDelayTimeout, err)
+		case errors.Is(err, ErrProbeUnavailable):
+			return 0, fmt.Errorf("%w: %v", subscription.ErrDelayUnavailable, err)
+		default:
+			return 0, fmt.Errorf("%w: %v", subscription.ErrDelayFailed, err)
+		}
 	}
 	return delay, nil
 }

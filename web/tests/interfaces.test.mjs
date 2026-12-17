@@ -3,8 +3,12 @@ import { test } from 'node:test'
 import {
   InterfaceApiError,
   createInterface,
+  diagnoseInterface,
   fetchInterfaces,
+  isCoreRuntimeStatus,
+  isInterfaceDiagnostics,
   isVirtualInterface,
+  restartInterface,
   updateInterface,
 } from '../src/lib/interfaces.ts'
 
@@ -117,6 +121,8 @@ test('interface errors map new node codes strictly', async (t) => {
   const cases = [
     [404, 'node_not_found', 'node_not_found'],
     [409, 'node_in_use', 'node_in_use'],
+    [409, 'apply_failed_restored', 'apply_failed_restored'],
+    [500, 'rollback_failed', 'rollback_failed'],
     [404, 'interface_not_found', 'interface_not_found'],
     // The existing interface client maps an unrecognized status/code pairing
     // to the generic HTTP error kind.
@@ -137,6 +143,63 @@ test('interface errors map new node codes strictly', async (t) => {
       },
     )
   }
+})
+
+test('runtime status distinguishes prepared and running state', () => {
+  const runtime = {
+    ready: true,
+    version: 'v1.19.35',
+    arch: 'amd64',
+    running: true,
+    runningInterfaces: 1,
+    runningVersion: 'v1.19.35',
+  }
+  assert.equal(isCoreRuntimeStatus(runtime), true)
+  assert.equal(isCoreRuntimeStatus({ ...runtime, running: undefined }), false)
+  assert.equal(isCoreRuntimeStatus({ ...runtime, runningInterfaces: -1 }), false)
+  assert.equal(isCoreRuntimeStatus({ ...runtime, runningVersion: 1 }), false)
+})
+
+test('diagnostics and restart use their real endpoints', async (t) => {
+  const diagnostics = {
+    interfaceId: 'iface/one',
+    state: 'running',
+    overall: 'degraded',
+    checkedAt: '2026-12-18T01:00:00Z',
+    checks: [
+      { id: 'engine', status: 'ok', message: '' },
+      { id: 'proxyEgress', status: 'failed', message: 'exit timed out' },
+    ],
+  }
+  const fetch = t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === '/api/v1/interfaces/iface%2Fone/diagnostics') {
+      return Response.json(diagnostics)
+    }
+    if (path === '/api/v1/interfaces/iface%2Fone/restart') {
+      return Response.json(nodeInterface)
+    }
+    throw new Error(`unexpected request: ${options.method} ${path}`)
+  })
+  assert.deepEqual(await diagnoseInterface('iface/one'), diagnostics)
+  assert.deepEqual(await restartInterface('iface/one'), nodeInterface)
+
+  const calls = fetch.mock.calls.map((call) => call.arguments)
+  assert.equal(calls[0][0], '/api/v1/interfaces/iface%2Fone/diagnostics')
+  assert.equal(calls[0][1].method, 'GET')
+  assert.equal(calls[1][0], '/api/v1/interfaces/iface%2Fone/restart')
+  assert.equal(calls[1][1].method, 'POST')
+  assert.equal(calls[1][1].body, '{}')
+  assert.equal(calls[1][1].headers.get('Content-Type'), 'application/json')
+
+  assert.equal(isInterfaceDiagnostics(diagnostics), true)
+  assert.equal(isInterfaceDiagnostics({ ...diagnostics, overall: 'unknown' }), false)
+  assert.equal(
+    isInterfaceDiagnostics({
+      ...diagnostics,
+      checks: [{ id: 'engine', status: 'ok', message: '', latencyMs: -1 }],
+    }),
+    false,
+  )
 })
 
 test('interface responses with malformed data are rejected', async (t) => {

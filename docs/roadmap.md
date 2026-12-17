@@ -2,7 +2,7 @@
 
 > 状态：0.1.0-alpha.2；M0、M1.1-A/B、单接口 TUN/SOCKS5/节点运行时与订阅/节点管理已实现（M1 其余部分与 M2/M3 其余能力仍规划中）
 > 更新日期：2026-12-18
-> 相关文档：[架构设计](architecture.md)、[领域模型](domain-model.md)、[运行时架构 ADR](adr/0001-runtime-engine.md)、[内核更新 ADR](adr/0003-core-updates.md)、[单实例多 TUN 验证报告](spikes/001-tun-runtime.md)
+> 相关文档：[架构设计](architecture.md)、[领域模型](domain-model.md)、[运行时架构 ADR](adr/0001-runtime-engine.md)、[内核更新 ADR](adr/0003-core-updates.md)、[接口切换事务 ADR](adr/0004-interface-switch-transactions.md)、[单实例多 TUN 验证报告](spikes/001-tun-runtime.md)
 
 本文档描述 TunFlow 从开发基线到 OpenWrt 可发布版本的阶段性目标与验收口径。每个里程碑都以**在真实 OpenWrt 测试环境中可复现的结果**为验收依据，而不是以代码合入或界面完成为准。
 
@@ -19,7 +19,7 @@
 
 **已由实验验证的前提**（详见[单实例多 TUN 验证报告](spikes/001-tun-runtime.md)）：在 OpenWrt 25.12.6 x86_64 + Mihomo v1.19.35 上，单实例多 TUN Listener 可共存；可为 Listener 分别设置代理组与子规则；热重载增删 Listener 时其他 Listener 存活且传输连接未中断；策略路由可指向不同 TUN 设备；**单实例内的 DNS 是全局的，无法提供接口级独立 DNS**，多实例可以提供独立 DNS；**TUN Listener 重建后，手动管理的路由会失效**。
 
-> **0.1.0-alpha.2 实现范围**：已在单接口 MVP（节点/SOCKS5 出口、TUN、策略路由与 fw4 边界）之上加入多个 HTTPS/本地 YAML 订阅、刷新失败保留上次有效节点、跨订阅去重与来源保留、手动节点、筛选与节点真实延迟检测；虚拟接口可选用节点出口。代理组/链式代理、多接口与完整的内核自动更新/回滚策略仍不在本轮范围。alpha.1 已由负责人完成实际安装验收；alpha.2 的 SDK 构建与 CI 结果以 PR 为准，设备回归由负责人完成。
+> **0.1.0-alpha.2 实现范围**：已在单接口 MVP（节点/SOCKS5 出口、TUN、策略路由与 fw4 边界）之上加入多个 HTTPS/本地 YAML 订阅、刷新失败保留上次有效节点、跨订阅去重与来源保留、手动节点、筛选与节点真实延迟检测；虚拟接口可选用节点出口。针对日常试用的补强包括：运行中切换的节点 guard、候选先验证再提交、请求解耦的独立回滚、接口分层诊断、接口重启、内核真实运行状态、节点延迟超时/不可用区分，以及概览页首次使用引导。代理组/链式代理、多接口与完整的内核自动更新/回滚策略仍不在本轮范围。alpha.1 已由负责人完成实际安装验收；alpha.2 的 SDK 构建与 CI 结果以 PR 为准，设备回归由负责人完成。
 
 这些结论直接约束后续阶段：默认使用 Shared Engine；需要接口级独立 DNS、独立故障域、独立内核版本或强隔离的接口必须落到 Dedicated Engine；任何重载或重启后都要重新安装并验证策略路由。
 
@@ -96,6 +96,11 @@
 - **M1.1-B 已实现**：后台下载任务（`resolving / downloading / verifying / succeeded / failed / canceled`）、进度内存更新与轮询、幂等取消、失败/取消重试、重启后中断任务标 `failed(interrupted)`、最多一个活动下载与 `409 download_busy`；下载器按可信元数据校验大小与 SHA-256，并流式校验 gzip CRC/长度（不保留解压数据、不执行二进制）；压缩包按版本/架构/平台隔离，使用私有暂存目录 + 原子提交；SQLite 追加 v2 迁移记录任务/工件元数据；提供 `/api/v1/core/downloads`（创建/列表/单任务/取消）与 `/api/v1/core/artifacts`，并限制写端点为回环同源（或本机 Vite 开发源）的 JSON 请求；`/cores` 支持下载进度、取消/重试、已下载并校验与工件清单。
 - **已验证**：离线 Go 单元/组件测试使用本地 `httptest` 与临时目录覆盖两类架构、超时、重定向、大小/摘要不符、损坏 gzip、解压超限、磁盘不足注入、取消/完成竞态、失败重试、v1 旧库升级、重启恢复与写保护；前端 `npm test`/lint/typecheck/build 通过；宿主 Windows 上以隔离数据目录完成真实官方 `v1.19.35` amd64/arm64 下载、独立字节数/SHA-256 核对、重启恢复、取消/重试与中断恢复，详见 [Spike 003](spikes/003-core-download-smoke.md)。
 - **截至 M1.1-B 时点的未验证/未实现项**：未在 OpenWrt 测试机上运行本轮下载校验（测试机链路/工具链限制，见 Spike 003），未在 ARM64 设备上运行；当时未实现 `mihomo -v` 执行、安装、激活、切换、回滚、自动更新策略、Engine 协调、TUN/策略路由/防火墙。这些能力中的单接口运行时和 alpha.2 订阅/节点已在后续版本实现；自动更新/切换/回滚、多接口与完整 Engine 调度仍未实现。
+
+### 状态备注（2026-12-18，alpha.2 日常试用补强）
+
+- 已实现并通过离线回归：单接口运行中切换的 `node_guards`、候选先验证再提交、脱离 HTTP 请求生命周期的独立回滚、`apply_failed_restored`/`rollback_failed` 明确错误语义；接口 `restart`、`diagnostics` 端点和分层诊断 UI；内核运行时版本/真实运行状态；节点延迟 `delay_timeout`/`delay_unavailable` 错误区分；概览首次使用引导；OpenWrt 数据目录、服务启动和卸载清理文档。
+- 验证边界：上述结论来自 Go 单元/组件测试、HTTP 契约测试和前端契约测试。**没有**在真实 OpenWrt 设备上完成单接口实际出网验收，也没有真实订阅/节点凭据；不能用服务端诊断替代真机网络路径验证。设备验收必须按 [快速开始](getting-started.md) 从指定测试设备确认 IPv4 出口地址变化、TUN 计数、切换、停止恢复、未选中设备隔离和重启恢复。
 
 ## 3. M2 多接口与 Shared/Dedicated Engine
 

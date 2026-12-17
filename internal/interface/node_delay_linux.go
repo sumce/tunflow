@@ -23,7 +23,7 @@ func newPlatformDelayBackend() DelayBackend { return linuxDelayBackend{} }
 func (linuxDelayBackend) ProbeNode(ctx context.Context, spec DelaySpec) (int, error) {
 	logFile, err := os.OpenFile(spec.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return 0, fmt.Errorf("open probe log")
+		return 0, fmt.Errorf("%w: open probe log", ErrProbeUnavailable)
 	}
 	cmd := exec.Command(spec.BinaryPath, "-d", spec.RuntimeDir, "-f", spec.ConfigPath)
 	cmd.Dir = spec.RuntimeDir
@@ -32,7 +32,7 @@ func (linuxDelayBackend) ProbeNode(ctx context.Context, spec DelaySpec) (int, er
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
 	if err := cmd.Start(); err != nil {
 		_ = logFile.Close()
-		return 0, fmt.Errorf("start probe engine")
+		return 0, fmt.Errorf("%w: start probe engine", ErrProbeUnavailable)
 	}
 	_ = logFile.Close()
 	handle := &processHandle{cmd: cmd, done: make(chan struct{})}
@@ -47,7 +47,10 @@ func (linuxDelayBackend) ProbeNode(ctx context.Context, spec DelaySpec) (int, er
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport}
 	if err := waitForDelayAPI(ctx, handle, client, baseURL, spec.Secret); err != nil {
-		return 0, err
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		return 0, fmt.Errorf("%w: %v", ErrProbeUnavailable, err)
 	}
 
 	delayCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
@@ -61,21 +64,30 @@ func (linuxDelayBackend) ProbeNode(ctx context.Context, spec DelaySpec) (int, er
 	request.Header.Set("Authorization", "Bearer "+spec.Secret)
 	response, err := client.Do(request)
 	if err != nil {
-		return 0, fmt.Errorf("delay request failed")
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		if delayCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+			return 0, fmt.Errorf("%w: delay request failed", ErrProbeTimeout)
+		}
+		return 0, fmt.Errorf("%w: delay request failed", ErrProbeUnavailable)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
-		return 0, fmt.Errorf("delay check returned HTTP %d", response.StatusCode)
+		if response.StatusCode == http.StatusRequestTimeout || response.StatusCode == http.StatusGatewayTimeout {
+			return 0, fmt.Errorf("%w: delay check returned HTTP %d", ErrProbeTimeout, response.StatusCode)
+		}
+		return 0, fmt.Errorf("%w: delay check returned HTTP %d", ErrProbeUnavailable, response.StatusCode)
 	}
 	var payload struct {
 		Delay int `json:"delay"`
 	}
 	if err := json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&payload); err != nil {
-		return 0, fmt.Errorf("invalid delay response")
+		return 0, fmt.Errorf("%w: invalid delay response", ErrProbeUnavailable)
 	}
 	if payload.Delay < 0 {
-		return 0, errors.New("invalid delay result")
+		return 0, fmt.Errorf("%w: invalid delay result", ErrProbeUnavailable)
 	}
 	return payload.Delay, nil
 }

@@ -14,6 +14,14 @@ import (
 	"github.com/sumce/tunflow/internal/subscription"
 )
 
+type failingDelayTester struct {
+	err error
+}
+
+func (f failingDelayTester) TestNodeDelay(context.Context, subscription.Node) (int, error) {
+	return 0, f.err
+}
+
 const apiNodeYAML = `proxies:
   - name: API-Node
     type: ss
@@ -120,5 +128,42 @@ func TestSubscriptionURLIsRedactedAndRefreshFailureIsReported(t *testing.T) {
 	nodes := decodeBody[NodeListResponse](t, rec)
 	if len(nodes.Nodes) != 1 {
 		t.Errorf("refresh failure removed previous nodes: %+v", nodes.Nodes)
+	}
+}
+
+func TestNodeDelayErrorsHaveDistinctCodes(t *testing.T) {
+	cases := []struct {
+		name     string
+		err      error
+		wantCode int
+		wantBody string
+	}{
+		{name: "timeout", err: subscription.ErrDelayTimeout, wantCode: http.StatusGatewayTimeout, wantBody: "delay_timeout"},
+		{name: "unavailable", err: subscription.ErrDelayUnavailable, wantCode: http.StatusBadGateway, wantBody: "delay_unavailable"},
+		{name: "generic", err: subscription.ErrDelayFailed, wantCode: http.StatusBadGateway, wantBody: "delay_failed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := newAPISubscriptionManager(t, nil)
+			manager.SetDelayTester(failingDelayTester{err: tc.err})
+			handler := New(Config{Subscriptions: manager, Nodes: manager})
+			createBody, _ := json.Marshal(map[string]any{
+				"name": "Local", "kind": "yaml", "content": apiNodeYAML,
+			})
+			rec := doInterfaceRequest(t, handler, http.MethodPost, "/api/v1/subscriptions", string(createBody),
+				map[string]string{"Content-Type": "application/json"})
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("create subscription status = %d, body = %s", rec.Code, rec.Body.String())
+			}
+			nodes := decodeBody[NodeListResponse](t, doInterfaceRequest(t, handler, http.MethodGet, "/api/v1/nodes", "", nil))
+			if len(nodes.Nodes) != 1 {
+				t.Fatalf("nodes = %+v", nodes.Nodes)
+			}
+			rec = doInterfaceRequest(t, handler, http.MethodPost, "/api/v1/nodes/"+nodes.Nodes[0].ID+"/delay", "{}",
+				map[string]string{"Content-Type": "application/json"})
+			if rec.Code != tc.wantCode || !strings.Contains(rec.Body.String(), tc.wantBody) {
+				t.Fatalf("status=%d body=%s, want %d %s", rec.Code, rec.Body.String(), tc.wantCode, tc.wantBody)
+			}
+		})
 	}
 }

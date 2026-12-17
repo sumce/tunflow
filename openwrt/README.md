@@ -1,6 +1,6 @@
 # TunFlow OpenWrt 安装包（0.1.0-alpha.2）
 
-本目录提供 **OpenWrt 25.12.6 x86_64** 可安装的 TunFlow 体验版：一个 `tunflow` 二进制（内嵌 WebUI）+ procd 服务 + UCI 配置 + 卸载清理辅助脚本。Mihomo 内核仍由 TunFlow 在运行时下载、校验和运行，**不是**本软件包的依赖。0.1.0-alpha.2 包含多订阅管理、节点聚合与筛选、手动节点、真实 Mihomo 节点延迟检测，以及虚拟接口的节点模式。
+本目录提供 **OpenWrt 25.12.6 x86_64** 可安装的 TunFlow 体验版：一个 `tunflow` 二进制（内嵌 WebUI）+ procd 服务 + UCI 配置 + 卸载清理辅助脚本。Mihomo 内核仍由 TunFlow 在运行时下载、校验和运行，**不是**本软件包的依赖。0.1.0-alpha.2（包 release 2）包含多订阅管理、节点聚合与筛选、手动节点、真实 Mihomo 节点延迟检测、虚拟接口节点模式、运行中切换的节点保护与独立回滚、接口重启、分层诊断和首次使用引导。
 
 > 这是 alpha 体验包，不是正式 Release。当前仅构建 x86_64；管理端只监听回环地址，没有认证，必须通过 SSH 端口转发或受控本机环境访问，不能暴露到 LAN/WAN。
 
@@ -9,7 +9,7 @@
 从 PR 的 GitHub Actions Artifact 下载 `tunflow-openwrt-x86_64-apk`（压缩包内包含 `.apk` 与 `sha256sums`），在路由器上安装：
 
 ```sh
-scp tunflow-0.1.0_alpha2-r1.apk root@<router>:/tmp/
+scp tunflow-0.1.0_alpha2-r2.apk root@<router>:/tmp/
 ssh root@<router>
 apk update
 apk add --allow-untrusted /tmp/tunflow-*.apk
@@ -40,7 +40,7 @@ UCI 配置在 `/etc/config/tunflow`：
 ssh -N -L 8080:127.0.0.1:8080 root@<router>
 ```
 
-然后在本机浏览器打开 <http://127.0.0.1:8080>。首次使用先在“内核管理”下载并校验 Mihomo，再在“订阅”导入 Clash/Mihomo YAML（HTTPS URL 或本地文件），在“节点”搜索、筛选和测试节点延迟，最后到“虚拟接口”创建来源设备并选择“订阅节点”或仍使用手动 SOCKS5 出口。DNS 沿用原路径，不接管 UDP/IPv6。
+然后在本机浏览器打开 <http://127.0.0.1:8080>。概览页会显示真实的第一使用引导：在“内核管理”准备 Mihomo，在“订阅”导入 Clash/Mihomo YAML（HTTPS URL 或本地文件），在“节点”筛选并测试延迟，再在“虚拟接口”填写测试设备 IPv4、选择节点并启动。启动后在接口卡片点击“检测连接”，分别检查内核、TUN、策略路由、nftables、firewall4、出口连通性和代理出网。DNS 沿用原路径，不接管 UDP/IPv6。完整操作步骤见 [快速开始](../docs/getting-started.md)。
 
 ## 数据保留与卸载
 
@@ -72,5 +72,6 @@ apk del tunflow
 - 仅 x86_64；仅单接口；无多接口、代理组、链式代理、复杂调度、LuCI、认证系统。
 - 订阅只解析 YAML 顶层的 `proxies`，不接管 `rules`、`dns`、`tun` 等系统配置；刷新失败保留上一份节点，删除被接口引用的节点或订阅会被拒绝。
 - 节点延迟检测使用 Mihomo 代理延迟接口，测试目标为 `https://www.gstatic.com/generate_204`，需要路由器能经所选节点访问该地址，并且本机已有已校验的 Mihomo 内核归档。
+- 接口“检测连接”是服务端分层检查；它不能证明指定 LAN 测试设备确实经过了 TUN。实际出网、出口地址变化、TUN 计数和未选中设备隔离必须在真实设备上确认。
 - 管理端保持回环监听，SSH 端口转发是当前推荐访问方式。
-- 本包是 alpha 体验构建，不发布正式 Release。0.1.0-alpha.1 已由负责人完成实际安装验收；0.1.0-alpha.2 的安装、升级与卸载清理仍需以负责人设备验证为准。
+- 本包是 alpha 体验构建，不发布正式 Release。0.1.0-alpha.1 已由负责人完成实际安装验收；0.1.0-alpha.2（包 release 2）的安装、从 alpha.1 升级、真实出网和卸载清理仍需以负责人设备验证为准。

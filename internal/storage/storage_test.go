@@ -77,6 +77,15 @@ func TestOpenCreatesDatabaseAndAppliesMigrations(t *testing.T) {
 			t.Errorf("expected table %q to exist: %v", table, err)
 		}
 	}
+	for _, table := range []string{"interfaces", "subscriptions", "nodes", "node_sources", "node_guards"} {
+		var name string
+		err := store.DB().QueryRowContext(ctx,
+			`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, table,
+		).Scan(&name)
+		if err != nil {
+			t.Errorf("expected table %q to exist: %v", table, err)
+		}
+	}
 
 	var recordedName, appliedAt string
 	if err := store.DB().QueryRowContext(ctx,
@@ -108,6 +117,33 @@ func TestOpenCreatesDatabaseAndAppliesMigrations(t *testing.T) {
 		t.Errorf("migration 2 applied_at %q is not RFC3339: %v", coreAppliedAt, err)
 	} else if _, offset := parsedCore.Zone(); offset != 0 {
 		t.Errorf("migration 2 applied_at %q is not UTC", coreAppliedAt)
+	}
+}
+
+func TestGuardedNodeCannotBeDeleted(t *testing.T) {
+	ctx := testContext(t)
+	store, _ := openTestStore(t)
+	if _, err := store.DB().ExecContext(ctx, `INSERT INTO nodes
+		(id, fingerprint, name, type, server, port, config_json, created_at, updated_at)
+		VALUES ('nd_guard', 'fp-guard', 'Guarded', 'trojan', '203.0.113.9', 443, '{}',
+		'2026-12-18T00:00:00Z', '2026-12-18T00:00:00Z')`); err != nil {
+		t.Fatalf("insert node: %v", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `INSERT INTO node_guards
+		(node_id, owner_interface_id, created_at)
+		VALUES ('nd_guard', 'if_test', '2026-12-18T00:00:00Z')`); err != nil {
+		t.Fatalf("insert guard: %v", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `DELETE FROM nodes WHERE id = 'nd_guard'`); err == nil {
+		t.Fatal("deleted a node protected by an interface operation guard")
+	} else if !strings.Contains(err.Error(), "protected") {
+		t.Fatalf("delete error = %v, want protection message", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `DELETE FROM node_guards WHERE node_id = 'nd_guard'`); err != nil {
+		t.Fatalf("delete guard: %v", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `DELETE FROM nodes WHERE id = 'nd_guard'`); err != nil {
+		t.Fatalf("delete node after releasing guard: %v", err)
 	}
 }
 

@@ -5,7 +5,7 @@
 TunFlow 是面向 **OpenWrt** 的多虚拟接口代理管理与网络编排平台。它以**逻辑虚拟接口**而不是一份全局代理配置作为管理单位，采用 **TUN Only** 模式、默认使用 **Mihomo** 内核，不依赖 OpenClash，也不在路由器上引入 Docker、Node.js 运行时或外部数据库。
 
 > **English overview:** TunFlow is a multi-interface proxy management and network orchestration platform for OpenWrt. It treats logical virtual interfaces as first-class management units, runs TUN-only with Mihomo as the default core, and ships as a single Go binary with an embedded WebUI — no Docker, no Node.js runtime, no external database, and no OpenClash dependency. By design, Mihomo cores are downloaded, verified, installed, switched and rolled back by TunFlow itself.  
-> **Status:** 0.1.0-alpha.2. The single-interface TUN/SOCKS5 runtime, subscription import/refresh, deduplicated node catalog and node-mode interfaces are implemented. Multi-interface scheduling, proxy groups/chains, authentication and the full core activation/rollback policy are still planned. See [当前状态](#当前状态).
+> **Status:** 0.1.0-alpha.2. The single-interface TUN/SOCKS5/node runtime, subscription import/refresh, deduplicated node catalog, guarded running switches, layered interface diagnostics and a first-use guide are implemented. Multi-interface scheduling, proxy groups/chains, authentication and the full core activation/rollback policy are still planned. See [当前状态](#当前状态).
 
 ## 项目定位
 
@@ -25,10 +25,10 @@ TunFlow 的目标是：
 | 能力 | 目标 | 当前状态 |
 | --- | --- | --- |
 | Controller 骨架 | 健康检查、系统信息、SQLite 初始化、静态 WebUI 托管、优雅关闭 | ✅ M0 基线已实现 |
-| WebUI 骨架 | 概览、虚拟接口、订阅、节点、网络编排、监控诊断、设置路由；中英文与主题切换 | ✅ 基础已实现；虚拟接口、订阅、节点、内核管理为真实功能页 |
+| WebUI 骨架 | 概览、虚拟接口、订阅、节点、网络编排、监控诊断、设置路由；中英文与主题切换 | ✅ 基础已实现；概览含首次使用引导；虚拟接口、订阅、节点、内核管理为真实功能页 |
 | 概览健康状态 | 实时请求 `/api/v1/health`，如实展示 Controller 在线/离线 | ✅ M0 基线已实现 |
-| 虚拟接口管理 | 单个逻辑接口 CRUD、启动、停止、SOCKS5 或节点出口 | ✅ M1 MVP 已实现；多接口规划中 |
-| Mihomo 内核管理 | 发布元数据解析、压缩包下载、SHA-256 与 gzip 校验、任务进度/取消/重启恢复、工件清单、运行时提取与 `mihomo -v` 验证 | 🚧 M1.1-A/B 与运行时准备已实现；自动更新、版本切换/回滚规划中 |
+| 虚拟接口管理 | 单个逻辑接口 CRUD、启动、停止、重启、SOCKS5 或节点出口、运行中切换/回滚、分层诊断 | ✅ M1 MVP 已实现；多接口规划中 |
+| Mihomo 内核管理 | 发布元数据解析、压缩包下载、SHA-256 与 gzip 校验、任务进度/取消/重启恢复、工件清单、运行时提取、`mihomo -v` 验证及真实运行状态 | 🚧 M1.1-A/B 与运行时准备已实现；自动更新、版本切换/回滚规划中 |
 | 内核管理 WebUI | `/cores` 版本查询、下载任务与已校验工件 | 🚧 M1.1-A/B 已实现；由虚拟接口运行时提取并执行已验证内核 |
 | 网络与 Engine 协调 | TUN 生命周期、策略路由、nftables/fw4 共存、重载后路由恢复 | ✅ 单接口 MVP 已实现；多接口调度规划中 |
 | 多接口与 Engine 调度 | Shared/Dedicated Engine 调度、资源分配与隔离 | 🧭 规划中（M2） |
@@ -114,6 +114,8 @@ WebUI (React) ──REST / SSE / WebSocket──► Controller (Go + Chi)
 
 仓库：<https://github.com/sumce/tunflow>
 
+如果已经准备好在 OpenWrt 25.12.x x86_64 上试用，直接按 [快速开始](docs/getting-started.md) 安装 APK、打开 WebUI 并让指定测试设备通过代理上网；下面的启动步骤面向本地开发和构建。
+
 ### 环境要求
 
 - **Go 1.27+**（后端与单二进制构建）
@@ -192,8 +194,8 @@ cd web && npm run lint && npm run build
 当前可以做到：
 
 - Go Controller：健康检查、系统信息、内核发布解析/下载/工件/运行时准备、单接口生命周期、订阅刷新与节点 API、SQLite 迁移、JSON 日志与优雅关闭。
-- WebUI：中英文、浅深色、移动端导航；虚拟接口、订阅、节点与内核管理使用真实 Controller 数据，不展示模拟数据；拓扑页仍是明确标注的静态示意图，监控诊断仍是规划中页面。
-- 内核与单接口：从已验证压缩包提取 Mihomo、执行 `mihomo -v`、以 `auto-route: false` 创建单个 TUN Listener，并安装独立的 nftables/fwmark/策略路由；运行时只处理选定的单个 IPv4 TCP 来源。运行中切换节点或 SOCKS5 配置失败时会恢复上一配置。
+- WebUI：中英文、浅深色、移动端导航；概览页显示首次使用引导，虚拟接口、订阅、节点与内核管理使用真实 Controller 数据，接口页提供重启、切换与分层连接检测，不展示模拟数据；拓扑页仍是明确标注的静态示意图，监控诊断仍是规划中页面。
+- 内核与单接口：从已验证压缩包提取 Mihomo、执行 `mihomo -v`、以 `auto-route: false` 创建单个 TUN Listener，并安装独立的 nftables/fwmark/策略路由；运行时只处理选定的单个 IPv4 TCP 来源。运行中切换配置时，候选引擎先验证再提交，切换期间保护新旧节点引用，失败时以独立超时恢复上一配置；诊断接口分别检查内核进程、TUN、策略路由、nftables、firewall4、节点连通性和代理出网。
 - 订阅与节点：支持 HTTPS URL 和本地 YAML 导入、手动刷新、失败保留上次有效节点、跨订阅去重与来源保留、手动节点、搜索/协议/来源筛选和通过 Mihomo 的节点延迟检测。订阅 URL、凭据与节点协议配置不会出现在 API/日志中。
 - OpenWrt：x86_64 APK 由官方 25.12.6 SDK 从当前 checkout 的前后端源码构建，产物作为 Actions Artifact 提供；0.1.0-alpha.1 已由负责人完成实际安装验收。alpha.2 的设备安装、升级与卸载回归仍待负责人验证。
 
@@ -201,9 +203,10 @@ cd web && npm run lint && npm run build
 
 - 多虚拟接口、代理组、链式代理、复杂调度与共享/独占 Engine 完整调度。
 - Mihomo 内核自动更新策略、版本切换与回滚；当前运行时从已校验归档提取，但不会自动升级。
-- 真实拓扑数据、流量监控、日志流与诊断。
+- 真实拓扑数据、长期流量监控、日志流与监控诊断页；接口级实时诊断已通过接口卡片提供。
 - 认证/授权、反向代理登录态与权限、完整 CORS/预检策略、WebSocket 来源校验、用户管理、审计事件与审计界面；写端点目前只接受本机回环且同源（或本机 Vite 开发源）的 JSON 请求，不能替代认证，**仍不要将当前 Controller 暴露到不可信网络**。
 - 正式 Release、自动签名与 ARM64 设备验证。
+- 指定测试设备经过 TunFlow TUN 的完整实际代理验收；服务端诊断和自动化测试不能替代真实设备上的 IPv4 TCP 出网验证。
 
 已知的运行时限制来自 [Spike 001](docs/spikes/001-tun-runtime.md)：单实例 DNS 是全局的，接口级独立 DNS 需要 Dedicated Engine；TUN 被重建后必须重新安装策略路由。这些约束已写入架构与路线图，后续实现必须遵守。
 
@@ -218,11 +221,13 @@ cd web && npm run lint && npm run build
 | [ADR-0001：Runtime Engine](docs/adr/0001-runtime-engine.md) | Shared/Dedicated Engine 划分与接口级 DNS 设计 |
 | [ADR-0002：技术栈与单二进制交付](docs/adr/0002-stack-and-delivery.md) | Go + React 技术栈、SQLite、WebUI 嵌入与交付 |
 | [ADR-0003：内核自动更新](docs/adr/0003-core-updates.md) | Mihomo 下载、校验、激活、回滚与压缩存储策略 |
+| [ADR-0004：接口切换事务](docs/adr/0004-interface-switch-transactions.md) | 节点 guard、候选先验证再提交、请求解耦回滚与接口诊断边界 |
 | [Spike 001：单实例多 TUN 验证](docs/spikes/001-tun-runtime.md) | 实测结论、证据与待验证项 |
 | [Spike 002：M0 基线验证](docs/spikes/002-m0-baseline-smoke.md) | 本地、GitHub Actions 与 OpenWrt 的控制器/内嵌 WebUI 验证记录 |
 | [Spike 003：Core 下载与校验](docs/spikes/003-core-download-smoke.md) | M1.1-A/B 的离线测试、宿主真实下载、恢复/取消联调与性能测量记录 |
 | [路线图](docs/roadmap.md) | M0–M5 阶段目标与验收口径 |
 | [开发指南](docs/development.md) | 环境、启动、构建、测试、CI 与 OpenWrt 调试安全 |
+| [快速开始](docs/getting-started.md) | 从 OpenWrt APK 安装、WebUI 首次配置到指定测试设备通过代理上网的完整步骤 |
 | [贡献指南](CONTRIBUTING.md) | 开发流程、代码风格、测试要求、安全与凭据规范 |
 | [OpenAPI 契约](api/openapi.yaml) | Controller REST API 契约 |
 | [WebUI 说明](web/README.md) | 前端结构、脚本与开发说明 |

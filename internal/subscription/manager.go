@@ -291,9 +291,14 @@ func (m *Manager) Delete(ctx context.Context, id string) error {
 			WHERE other.node_id = ns.node_id
 			  AND (other.subscription_id IS NULL OR other.subscription_id <> ?)
 		  )
-		  AND EXISTS (
-			SELECT 1 FROM interfaces i
-			WHERE i.exit_mode = 'node' AND i.node_id = ns.node_id
+		  AND (
+			EXISTS (
+				SELECT 1 FROM interfaces i
+				WHERE i.exit_mode = 'node' AND i.node_id = ns.node_id
+			)
+			OR EXISTS (
+				SELECT 1 FROM node_guards g WHERE g.node_id = ns.node_id
+			)
 		  )`, id, id).Scan(&referenced); err != nil {
 		return fmt.Errorf("subscription: check references: %w", err)
 	}
@@ -305,7 +310,8 @@ func (m *Manager) Delete(ctx context.Context, id string) error {
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM nodes
 		WHERE NOT EXISTS (SELECT 1 FROM node_sources ns WHERE ns.node_id = nodes.id)
-		  AND NOT EXISTS (SELECT 1 FROM interfaces i WHERE i.exit_mode = 'node' AND i.node_id = nodes.id)`); err != nil {
+		  AND NOT EXISTS (SELECT 1 FROM interfaces i WHERE i.exit_mode = 'node' AND i.node_id = nodes.id)
+		  AND NOT EXISTS (SELECT 1 FROM node_guards g WHERE g.node_id = nodes.id)`); err != nil {
 		return fmt.Errorf("subscription: remove orphan nodes: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -428,7 +434,8 @@ func (m *Manager) replaceSourceNodes(ctx context.Context, subscriptionID string,
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM nodes
 		WHERE NOT EXISTS (SELECT 1 FROM node_sources ns WHERE ns.node_id = nodes.id)
-		  AND NOT EXISTS (SELECT 1 FROM interfaces i WHERE i.exit_mode = 'node' AND i.node_id = nodes.id)`); err != nil {
+		  AND NOT EXISTS (SELECT 1 FROM interfaces i WHERE i.exit_mode = 'node' AND i.node_id = nodes.id)
+		  AND NOT EXISTS (SELECT 1 FROM node_guards g WHERE g.node_id = nodes.id)`); err != nil {
 		return fmt.Errorf("subscription: remove orphan nodes: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE subscriptions SET status = ?, last_error = '',

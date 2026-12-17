@@ -23,6 +23,27 @@ export type CoreRuntimeStatus = {
   ready: boolean
   version: string
   arch: string
+  running: boolean
+  runningInterfaces: number
+  runningVersion: string
+}
+
+export type DiagnosticStatus = 'ok' | 'failed' | 'skipped'
+export type DiagnosticOverall = 'healthy' | 'degraded' | 'failed' | 'stopped'
+
+export type InterfaceDiagnosticCheck = {
+  id: string
+  status: DiagnosticStatus
+  message: string
+  latencyMs?: number
+}
+
+export type InterfaceDiagnostics = {
+  interfaceId: string
+  state: InterfaceState
+  overall: DiagnosticOverall
+  checkedAt: string
+  checks: InterfaceDiagnosticCheck[]
 }
 
 export type InterfaceInput = {
@@ -45,6 +66,8 @@ export type InterfaceErrorKind =
   | 'node_not_found'
   | 'node_in_use'
   | 'core_not_prepared'
+  | 'apply_failed_restored'
+  | 'rollback_failed'
   | 'internal_error'
   | 'network'
   | 'timeout'
@@ -72,8 +95,9 @@ const ERROR_BY_STATUS: Record<number, Partial<Record<string, InterfaceErrorKind>
     interface_exists: 'interface_exists',
     node_in_use: 'node_in_use',
     core_not_prepared: 'core_not_prepared',
+    apply_failed_restored: 'apply_failed_restored',
   },
-  500: { internal_error: 'internal_error' },
+  500: { internal_error: 'internal_error', rollback_failed: 'rollback_failed' },
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -106,7 +130,38 @@ export function isCoreRuntimeStatus(value: unknown): value is CoreRuntimeStatus 
     isRecord(value) &&
     typeof value.ready === 'boolean' &&
     typeof value.version === 'string' &&
-    typeof value.arch === 'string'
+    typeof value.arch === 'string' &&
+    typeof value.running === 'boolean' &&
+    typeof value.runningInterfaces === 'number' &&
+    Number.isSafeInteger(value.runningInterfaces) &&
+    value.runningInterfaces >= 0 &&
+    typeof value.runningVersion === 'string'
+  )
+}
+
+export function isInterfaceDiagnostics(value: unknown): value is InterfaceDiagnostics {
+  if (!isRecord(value)) return false
+  const statuses = new Set(['ok', 'failed', 'skipped'])
+  const overall = new Set(['healthy', 'degraded', 'failed', 'stopped'])
+  return (
+    typeof value.interfaceId === 'string' &&
+    (value.state === 'stopped' || value.state === 'running' || value.state === 'error') &&
+    typeof value.overall === 'string' &&
+    overall.has(value.overall) &&
+    typeof value.checkedAt === 'string' &&
+    Array.isArray(value.checks) &&
+    value.checks.every(
+      (check) =>
+        isRecord(check) &&
+        typeof check.id === 'string' &&
+        typeof check.status === 'string' &&
+        statuses.has(check.status) &&
+        typeof check.message === 'string' &&
+        (check.latencyMs === undefined ||
+          (typeof check.latencyMs === 'number' &&
+            Number.isSafeInteger(check.latencyMs) &&
+            check.latencyMs >= 0)),
+    )
   )
 }
 
@@ -240,5 +295,23 @@ export function stopInterface(id: string): Promise<VirtualInterface> {
     `/api/v1/interfaces/${encodeURIComponent(id)}/stop`,
     { method: 'POST', body: '{}' },
     isVirtualInterface,
+  )
+}
+
+export function restartInterface(id: string): Promise<VirtualInterface> {
+  return interfaceRequest(
+    `/api/v1/interfaces/${encodeURIComponent(id)}/restart`,
+    { method: 'POST', body: '{}' },
+    isVirtualInterface,
+    120_000,
+  )
+}
+
+export function diagnoseInterface(id: string): Promise<InterfaceDiagnostics> {
+  return interfaceRequest(
+    `/api/v1/interfaces/${encodeURIComponent(id)}/diagnostics`,
+    { method: 'GET' },
+    isInterfaceDiagnostics,
+    45_000,
   )
 }

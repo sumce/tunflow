@@ -338,6 +338,43 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		version: 5,
+		name:    "node operation guards",
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			// A running interface switch temporarily stops the old engine and
+			// starts a candidate before the interface row points at the new
+			// exit. A concurrent subscription refresh must not delete either
+			// node during that window: without this guard, a failed switch
+			// could no longer rebuild the old configuration and SQLite's
+			// interface trigger would reject the rollback. Interface
+			// operations insert rows here before touching the runtime and
+			// remove them after the final state is persisted. Restore clears
+			// leftover rows at startup because no operation can be in flight
+			// then.
+			statements := []string{
+				`CREATE TABLE IF NOT EXISTS node_guards (
+					node_id             TEXT NOT NULL REFERENCES nodes(id),
+					owner_interface_id  TEXT NOT NULL,
+					created_at          TEXT NOT NULL,
+					PRIMARY KEY (node_id, owner_interface_id)
+				)`,
+				`CREATE INDEX IF NOT EXISTS idx_node_guards_owner ON node_guards (owner_interface_id)`,
+				`CREATE TRIGGER IF NOT EXISTS trg_nodes_guard_delete
+					BEFORE DELETE ON nodes
+					WHEN EXISTS (SELECT 1 FROM node_guards WHERE node_id = OLD.id)
+					BEGIN
+						SELECT RAISE(ABORT, 'node is protected by an interface operation');
+					END`,
+			}
+			for _, statement := range statements {
+				if _, err := tx.ExecContext(ctx, statement); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	},
 }
 
 // latestSchemaVersion is the highest migration version this binary supports.

@@ -1,8 +1,7 @@
 import {
-  Activity,
-  ArrowUpRight,
-  BookOpen,
-  Info,
+	Activity,
+	ArrowUpRight,
+	Info,
   Network,
   Rss,
   Settings,
@@ -12,13 +11,12 @@ import {
 } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { ControllerHealthCard } from '../components/health/ControllerHealthCard'
+import { FirstRunGuide } from '../components/overview/FirstRunGuide'
 import { Badge, type BadgeTone } from '../components/ui/Badge'
 import { IconTile, type IconTone } from '../components/ui/IconTile'
 import { PageHeader } from '../components/ui/PageHeader'
-import { Panel } from '../components/ui/Panel'
 import type { MessageKey } from '../i18n'
 import { useI18n } from '../i18n/useI18n'
-import { cn } from '../lib/cn'
 
 type ModuleStatus = 'ready' | 'preview' | 'planned'
 
@@ -88,23 +86,6 @@ const MODULES: readonly ModuleCardConfig[] = [
   },
 ]
 
-type StageConfig = {
-  titleKey: MessageKey
-  descriptionKey: MessageKey
-  current?: boolean
-}
-
-const STAGES: readonly StageConfig[] = [
-  {
-    titleKey: 'overview.stage.1.title',
-    descriptionKey: 'overview.stage.1.description',
-    current: true,
-  },
-  { titleKey: 'overview.stage.2.title', descriptionKey: 'overview.stage.2.description' },
-  { titleKey: 'overview.stage.3.title', descriptionKey: 'overview.stage.3.description' },
-  { titleKey: 'overview.stage.4.title', descriptionKey: 'overview.stage.4.description' },
-]
-
 export function OverviewPage() {
   const { t } = useI18n()
 
@@ -117,6 +98,8 @@ export function OverviewPage() {
       />
 
       <ControllerHealthCard />
+
+      <FirstRunGuide />
 
       <section aria-labelledby="overview-modules-heading" className="space-y-4">
         <div className="flex flex-col gap-1">
@@ -169,64 +152,6 @@ export function OverviewPage() {
         </p>
       </section>
 
-      <section aria-labelledby="overview-stages-heading">
-        <Panel className="p-5 sm:p-6">
-          <div className="flex flex-col gap-1">
-            <h2
-              id="overview-stages-heading"
-              className="text-base font-semibold tracking-tight text-foreground sm:text-lg"
-            >
-              {t('overview.stage.title')}
-            </h2>
-            <p className="text-sm text-muted">{t('overview.stage.description')}</p>
-          </div>
-
-          <ol className="mt-5">
-            {STAGES.map((stage, index) => {
-              const isLast = index === STAGES.length - 1
-              return (
-                <li key={stage.titleKey} className={cn('relative flex gap-4', !isLast && 'pb-6')}>
-                  {!isLast ? (
-                    <span
-                      aria-hidden="true"
-                      className="absolute left-[11px] top-7 h-[calc(100%-1.75rem)] w-px bg-border"
-                    />
-                  ) : null}
-                  <span
-                    className={cn(
-                      'relative z-10 mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-[10px] font-semibold',
-                      stage.current
-                        ? 'border-accent/50 bg-accent-soft text-accent-strong'
-                        : 'border-border bg-surface-2 text-faint',
-                    )}
-                    aria-hidden="true"
-                  >
-                    {index + 1}
-                  </span>
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-sm font-medium tracking-tight text-foreground">
-                        {t(stage.titleKey)}
-                      </h3>
-                      <Badge tone={stage.current ? 'accent' : 'neutral'}>
-                        {t(stage.current ? 'overview.stage.current' : 'overview.stage.planned')}
-                      </Badge>
-                    </div>
-                    <p className="max-w-3xl text-sm leading-6 text-muted">
-                      {t(stage.descriptionKey)}
-                    </p>
-                  </div>
-                </li>
-              )
-            })}
-          </ol>
-
-          <p className="mt-5 flex items-start gap-2 border-t border-border/70 pt-4 text-[11px] leading-5 text-faint">
-            <BookOpen className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            {t('overview.docsNote')}
-          </p>
-        </Panel>
-      </section>
     </div>
   )
 }

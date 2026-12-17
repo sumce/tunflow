@@ -17,6 +17,7 @@ type stubInterfaces struct {
 	create         iface.CreateRequest
 	runtime        iface.RuntimeStatus
 	prepareVersion string
+	diagnostics    iface.Diagnostics
 	err            error
 }
 
@@ -45,6 +46,12 @@ func (s *stubInterfaces) Start(context.Context, string) (iface.Interface, error)
 }
 func (s *stubInterfaces) Stop(context.Context, string) (iface.Interface, error) {
 	return s.item, s.err
+}
+func (s *stubInterfaces) Restart(context.Context, string) (iface.Interface, error) {
+	return s.item, s.err
+}
+func (s *stubInterfaces) Diagnose(context.Context, string) (iface.Diagnostics, error) {
+	return s.diagnostics, s.err
 }
 func (s *stubInterfaces) Runtime(context.Context) (iface.RuntimeStatus, error) {
 	return s.runtime, s.err
@@ -136,12 +143,20 @@ func TestCreateInterfaceRequiresTrustedWriteAndValidCore(t *testing.T) {
 }
 
 func TestCoreRuntimeRoutes(t *testing.T) {
-	stub := &stubInterfaces{runtime: iface.RuntimeStatus{Ready: true, Version: "v1.19.35", Arch: "amd64"}}
+	stub := &stubInterfaces{runtime: iface.RuntimeStatus{
+		Ready: true, Version: "v1.19.35", Arch: "amd64",
+		Running: true, RunningInterfaces: 1, RunningVersion: "v1.19.35",
+	}}
 	handler := New(Config{Interfaces: stub})
 	for _, target := range []string{"/api/v1/core/runtime"} {
 		rec := doInterfaceRequest(t, handler, http.MethodGet, target, "", nil)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s status = %d", target, rec.Code)
+		}
+		for _, field := range []string{`"running":true`, `"runningInterfaces":1`, `"runningVersion":"v1.19.35"`} {
+			if !strings.Contains(rec.Body.String(), field) {
+				t.Errorf("GET %s body missing %s: %s", target, field, rec.Body.String())
+			}
 		}
 	}
 	rec := doInterfaceRequest(t, handler, http.MethodPost, "/api/v1/core/runtime/prepare", `{"version":"v1.19.35"}`,
@@ -165,5 +180,65 @@ func TestCreateInterfaceAcceptsNodeModeWithoutSocksFields(t *testing.T) {
 	}
 	if stub.create.Socks5Host != "" || stub.create.Socks5Port != 0 {
 		t.Errorf("node mode unexpectedly carried SOCKS5 fields: %+v", stub.create)
+	}
+}
+
+func TestInterfaceRestartAndDiagnosticsRoutes(t *testing.T) {
+	stub := &stubInterfaces{
+		item: sampleInterface(),
+		diagnostics: iface.Diagnostics{
+			InterfaceID: "if_0123456789abcdef",
+			State:       iface.StateRunning,
+			Overall:     iface.DiagnosticOverallHealthy,
+			CheckedAt:   time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC),
+			Checks: []iface.DiagnosticCheck{
+				{ID: "engine", Status: iface.DiagnosticOK},
+				{ID: "proxyEgress", Status: iface.DiagnosticOK},
+			},
+		},
+	}
+	handler := New(Config{Interfaces: stub})
+	rec := doInterfaceRequest(t, handler, http.MethodPost, "/api/v1/interfaces/if_0123456789abcdef/restart", `{}`,
+		map[string]string{"Content-Type": "application/json"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("restart status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	rec = doInterfaceRequest(t, handler, http.MethodGet, "/api/v1/interfaces/if_0123456789abcdef/diagnostics", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("diagnostics status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"message":""`) {
+		t.Fatalf("diagnostics response omits empty check messages: %s", rec.Body.String())
+	}
+	var diagnostics iface.Diagnostics
+	if err := json.Unmarshal(rec.Body.Bytes(), &diagnostics); err != nil {
+		t.Fatalf("decode diagnostics: %v", err)
+	}
+	if diagnostics.Overall != iface.DiagnosticOverallHealthy || len(diagnostics.Checks) != 2 {
+		t.Fatalf("diagnostics = %+v", diagnostics)
+	}
+}
+
+func TestInterfaceSwitchFailureCodesAreExplicit(t *testing.T) {
+	body := `{"name":"lan-a","sourceIp":"192.168.1.50","socks5Host":"203.0.113.10","socks5Port":1080}`
+	headers := map[string]string{"Content-Type": "application/json"}
+	cases := []struct {
+		name     string
+		err      error
+		wantCode int
+		wantBody string
+	}{
+		{name: "restored", err: iface.ErrApplyFailed, wantCode: http.StatusConflict, wantBody: "apply_failed_restored"},
+		{name: "rollback failed", err: iface.ErrRollbackFailed, wantCode: http.StatusInternalServerError, wantBody: "rollback_failed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := New(Config{Interfaces: &stubInterfaces{item: sampleInterface(), err: tc.err}})
+			rec := doInterfaceRequest(t, handler, http.MethodPut,
+				"/api/v1/interfaces/if_0123456789abcdef", body, headers)
+			if rec.Code != tc.wantCode || !strings.Contains(rec.Body.String(), tc.wantBody) {
+				t.Fatalf("status=%d body=%s, want %d %s", rec.Code, rec.Body.String(), tc.wantCode, tc.wantBody)
+			}
+		})
 	}
 }

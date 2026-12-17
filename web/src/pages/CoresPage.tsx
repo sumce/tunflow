@@ -186,7 +186,11 @@ export function CoresPage() {
         />
       </Panel>
 
-      <RuntimePreparePanel />
+      <RuntimePreparePanel
+        artifacts={downloads.artifacts}
+        artifactsLoaded={downloads.artifactsLoaded}
+        onRefreshArtifacts={downloads.refresh}
+      />
 
       <DownloadTasks downloads={downloads} />
     </div>

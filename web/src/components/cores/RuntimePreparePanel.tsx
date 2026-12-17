@@ -1,9 +1,9 @@
-import { Cpu } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { Cpu, RefreshCw } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
 import { Button } from '../ui/Button'
 import { Panel } from '../ui/Panel'
 import { useI18n } from '../../i18n/useI18n'
-import { fetchCoreArtifacts, type CoreArtifact } from '../../lib/core-downloads'
+import type { CoreArtifact } from '../../lib/core-downloads'
 import {
   fetchCoreRuntime,
   prepareCore,
@@ -16,26 +16,64 @@ function kindOf(error: unknown): string {
     : 'network'
 }
 
-export function RuntimePreparePanel() {
+type RuntimePreparePanelProps = {
+  artifacts: readonly CoreArtifact[]
+  artifactsLoaded: boolean
+  onRefreshArtifacts: () => void | Promise<void>
+}
+
+export function RuntimePreparePanel({
+  artifacts,
+  artifactsLoaded,
+  onRefreshArtifacts,
+}: RuntimePreparePanelProps) {
   const { t } = useI18n()
   const [runtime, setRuntime] = useState<CoreRuntimeStatus | null>(null)
-  const [artifacts, setArtifacts] = useState<CoreArtifact[]>([])
   const [busy, setBusy] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  const loadRuntime = useCallback(async () => {
+    try {
+      const nextRuntime = await fetchCoreRuntime()
+      setRuntime(nextRuntime)
+      setError(null)
+    } catch (err) {
+      const kind = kindOf(err)
+      setError(
+        kind === 'network'
+          ? t('interfaces.errorKind.network')
+          : kind === 'timeout'
+            ? t('interfaces.errorKind.timeout')
+            : kind === 'invalid_response'
+              ? t('interfaces.errorKind.invalid_response')
+              : t('interfaces.errorKind.internal_error'),
+      )
+    }
+  }, [t])
 
   useEffect(() => {
     let cancelled = false
     const load = async () => {
       try {
-        const [nextRuntime, nextArtifacts] = await Promise.all([
-          fetchCoreRuntime(),
-          fetchCoreArtifacts(),
-        ])
-        if (cancelled) return
-        setRuntime(nextRuntime)
-        setArtifacts(nextArtifacts)
-      } catch {
-        if (!cancelled) setError(t('interfaces.errorKind.network'))
+        const nextRuntime = await fetchCoreRuntime()
+        if (!cancelled) {
+          setRuntime(nextRuntime)
+          setError(null)
+        }
+      } catch (err) {
+        if (!cancelled) {
+          const kind = kindOf(err)
+          setError(
+            kind === 'network'
+              ? t('interfaces.errorKind.network')
+              : kind === 'timeout'
+                ? t('interfaces.errorKind.timeout')
+                : kind === 'invalid_response'
+                  ? t('interfaces.errorKind.invalid_response')
+                  : t('interfaces.errorKind.internal_error'),
+          )
+        }
       }
     }
     void load()
@@ -43,6 +81,16 @@ export function RuntimePreparePanel() {
       cancelled = true
     }
   }, [t])
+
+  const refresh = async () => {
+    setRefreshing(true)
+    setError(null)
+    try {
+      await Promise.all([loadRuntime(), onRefreshArtifacts()])
+    } finally {
+      setRefreshing(false)
+    }
+  }
 
   const prepare = async () => {
     const candidate = artifacts.find((item) => item.arch === runtime?.arch) ?? artifacts[0]
@@ -74,22 +122,51 @@ export function RuntimePreparePanel() {
           <div>
             <h2 className="text-base font-semibold">{t('interfaces.core.title')}</h2>
             <p className="mt-1 text-sm text-muted">
-              {runtime?.ready
-                ? t('interfaces.core.ready', { version: runtime.version, arch: runtime.arch })
-                : t('interfaces.core.notReady')}
+              {runtime?.running
+                ? t('interfaces.core.running', {
+                    version: runtime.runningVersion,
+                    count: runtime.runningInterfaces,
+                  })
+                : runtime?.ready
+                  ? t('interfaces.core.ready', { version: runtime.version, arch: runtime.arch })
+                  : t('interfaces.core.notReady')}
             </p>
+            {runtime?.ready && !runtime.running ? (
+              <p className="mt-1 text-xs text-muted">{t('interfaces.core.notRunning')}</p>
+            ) : null}
+            {runtime?.running ? (
+              <p className="mt-1 text-xs text-muted">
+                {t('interfaces.core.prepared', { version: runtime.version, arch: runtime.arch })}
+              </p>
+            ) : null}
             {!runtime?.ready ? (
               <p className="mt-1 text-xs text-muted">{t('interfaces.core.prepareHint')}</p>
             ) : null}
           </div>
         </div>
-        <Button
-          variant="primary"
-          onClick={() => void prepare()}
-          disabled={busy || artifacts.length === 0}
-        >
-          {busy ? t('common.loading') : t('interfaces.core.prepare')}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => void refresh()}
+            disabled={busy || refreshing}
+          >
+            <RefreshCw
+              className={refreshing ? 'h-4 w-4 animate-spin' : 'h-4 w-4'}
+              aria-hidden="true"
+            />
+            {t('interfaces.core.refresh')}
+          </Button>
+          <Button
+            variant="primary"
+            onClick={() => void prepare()}
+            disabled={busy || !artifactsLoaded || artifacts.length === 0}
+          >
+            {busy
+              ? t('common.loading')
+              : t(runtime?.ready ? 'interfaces.core.reprepare' : 'interfaces.core.prepare')}
+          </Button>
+        </div>
       </div>
       {error ? <p className="mt-3 text-sm text-danger">{error}</p> : null}
     </Panel>

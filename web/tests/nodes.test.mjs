@@ -283,6 +283,8 @@ test('maps Controller error codes strictly and never exposes upstream messages',
     [404, 'node_not_found', 'node_not_found'],
     [409, 'core_not_prepared', 'core_not_prepared'],
     [502, 'delay_failed', 'delay_failed'],
+    [504, 'delay_timeout', 'delay_timeout'],
+    [502, 'delay_unavailable', 'delay_unavailable'],
     [409, 'delay_failed', 'invalid_response'],
     [502, 'internal_error', 'invalid_response'],
   ]

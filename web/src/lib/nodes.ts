@@ -61,6 +61,8 @@ const NODE_ERROR_STATUS = {
   node_managed: 409,
   core_not_prepared: 409,
   internal_error: 500,
+  delay_timeout: 504,
+  delay_unavailable: 502,
   delay_failed: 502,
 } as const
 

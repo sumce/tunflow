@@ -2,7 +2,7 @@
 
 > 状态：0.1.0-alpha.2 实现基线
 > 更新日期：2026-12-18
-> 相关文档：[领域模型](domain-model.md)、[运行时架构 ADR](adr/0001-runtime-engine.md)、[单实例多 TUN 验证报告](spikes/001-tun-runtime.md)、[路线图](roadmap.md)
+> 相关文档：[领域模型](domain-model.md)、[运行时架构 ADR](adr/0001-runtime-engine.md)、[接口切换事务 ADR](adr/0004-interface-switch-transactions.md)、[单实例多 TUN 验证报告](spikes/001-tun-runtime.md)、[路线图](roadmap.md)
 
 ## 1. 目标与约束
 
@@ -202,6 +202,18 @@ React + TypeScript + Vite，使用 Tailwind CSS、Radix UI、Lucide、React Flow
 - 共享 Engine 的重载具有全局影响，必须评估接口隔离策略和爆炸半径。
 - 进程退出和 Engine 重载由协调器统一处理，不允许各接口直接操作同一份 Mihomo 配置。
 
+### 5.1 单接口实现中的切换事务（alpha.2）
+
+当前单接口 MVP 已把上述事务原则落到以下具体顺序，详见 [ADR-0004](adr/0004-interface-switch-transactions.md)：
+
+1. 运行中切换先以 SQLite immediate 事务登记旧节点和候选节点的 `node_guards`；订阅刷新、订阅删除和手动节点删除必须尊重这些 guard，不能删除仍被切换引用的节点。
+2. 停止旧引擎后，在**不修改 `interfaces` 行**的前提下启动并验证候选引擎、TUN、策略路由和 firewall4。这样数据库在整个候选验证窗口仍指向旧配置，崩溃后也能按旧配置恢复。
+3. 候选通过验证后才提交接口行；提交失败则停止候选并重建旧配置。
+4. 一旦运行操作开始，停止、启动、持久化和回滚都不再依赖原 HTTP 请求的生命周期；回滚使用独立于主操作超时的 context。
+5. 回滚成功返回明确的 `apply_failed_restored`；回滚失败返回 `rollback_failed` 并确保接口不处于 running。
+
+接口诊断是另一条只读路径：它分别检查引擎进程、TUN、策略路由规则/表、nftables、firewall4 和出口连通性，并通过所选出口发起 HTTP 请求确认代理出网。服务端诊断无法替代指定测试设备的实际验收。
+
 ## 6. 安全模型
 
 - Controller API 默认只绑定本机回环地址。
@@ -239,6 +251,7 @@ React + TypeScript + Vite，使用 Tailwind CSS、Radix UI、Lucide、React Flow
 - 策略路由与 IPv6、PPP/PPPoE、多 WAN 的交互。
 - 资源受限的 ARM64 设备上的内存、启动时间和内核更新行为。
 - selector 状态在共享 Engine 重载中的保持策略。
+- 指定 LAN 测试设备经 TunFlow TUN 的实际 IPv4 TCP 出网、出口地址切换、停止后的路径恢复，以及未选中设备不受影响；这些仍属于真机验收，不能用服务端诊断代替。
 
 ## 9. 参考
 

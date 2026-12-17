@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -27,6 +28,9 @@ const (
 	requiredRuntimeFreeBytes = uint64(64 << 20)
 	runtimeVerifyTimeout     = 10 * time.Second
 	engineStartupTimeout     = 15 * time.Second
+	switchOperationTimeout   = 60 * time.Second
+	rollbackOperationTimeout = 45 * time.Second
+	runtimeOperationTimeout  = 60 * time.Second
 )
 
 type Options struct {
@@ -38,6 +42,7 @@ type Options struct {
 	Nodes      NodeProvider
 	Delay      DelayBackend
 	Now        func() time.Time
+	Logger     *slog.Logger
 	// PolicyCheckInterval controls how often a running interface's TUN and
 	// policy are re-verified. Zero uses 2s.
 	PolicyCheckInterval time.Duration
@@ -55,6 +60,7 @@ type Manager struct {
 	nodes               NodeProvider
 	delay               DelayBackend
 	now                 func() time.Time
+	logger              *slog.Logger
 	policyCheckInterval time.Duration
 
 	mu       sync.Mutex
@@ -108,6 +114,10 @@ func NewManager(opts Options) (*Manager, error) {
 	if now == nil {
 		now = time.Now
 	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	policyCheckInterval := opts.PolicyCheckInterval
 	if policyCheckInterval <= 0 {
 		policyCheckInterval = 2 * time.Second
@@ -121,12 +131,15 @@ func NewManager(opts Options) (*Manager, error) {
 		nodes:               opts.Nodes,
 		delay:               delay,
 		now:                 now,
+		logger:              logger,
 		policyCheckInterval: policyCheckInterval,
 		runtime:             make(map[string]*runtimeInstance),
 	}, nil
 }
 
 func (m *Manager) List(ctx context.Context) ([]Interface, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	rows, err := m.db.QueryContext(ctx, `SELECT id, name, source_ip, exit_mode, node_id, socks5_host, socks5_port,
 		socks5_username, socks5_password, state, last_error, core_version, device, created_at, updated_at
 		FROM interfaces ORDER BY created_at ASC, id ASC`)
@@ -152,6 +165,8 @@ func (m *Manager) List(ctx context.Context) ([]Interface, error) {
 }
 
 func (m *Manager) Get(ctx context.Context, id string) (Interface, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	item, err := m.get(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Interface{}, false, nil
@@ -320,67 +335,102 @@ func (m *Manager) Start(ctx context.Context, id string) (Interface, error) {
 	if inst := m.runtime[id]; inst != nil {
 		return item, nil
 	}
-	return m.startLocked(ctx, item)
+	opCtx, cancel := detachedOperationContext(ctx, runtimeOperationTimeout)
+	defer cancel()
+	return m.startLocked(opCtx, item)
 }
 
 // startLocked starts an engine and policy for item, persisting running/error.
 // Caller holds m.mu.
 func (m *Manager) startLocked(ctx context.Context, item Interface) (Interface, error) {
-	version := item.CoreVersion
-	if version == "" {
-		prepared, err := m.preparedCoreLocked(ctx)
-		if err != nil {
-			return Interface{}, err
-		}
-		version = prepared
-	}
-	if version == "" {
-		return Interface{}, ErrCoreNotReady
-	}
-	if err := m.ensureRuntimeLocked(ctx, version); err != nil {
-		return Interface{}, err
-	}
-	spec, err := m.buildSpec(ctx, item, version)
-	if err != nil {
-		return Interface{}, err
-	}
-
-	if err := m.backend.CheckConflicts(ctx, spec); err != nil {
-		return m.recordStartFailureLocked(ctx, item, fmt.Errorf("check stale resources: %w", err))
-	}
-	if err := m.cleanupStaleLocked(ctx, spec); err != nil {
-		return m.recordStartFailureLocked(ctx, item, fmt.Errorf("clean stale policy: %w", err))
-	}
-	handle, err := m.backend.StartEngine(ctx, spec)
+	handle, spec, err := m.launchLocked(ctx, item, item.CoreVersion)
 	if err != nil {
 		return m.recordStartFailureLocked(ctx, item, err)
-	}
-	if err := m.backend.InstallPolicy(ctx, spec); err != nil {
-		_ = m.backend.StopEngine(context.Background(), handle)
-		_ = m.cleanupStaleLocked(context.Background(), spec)
-		return m.recordStartFailureLocked(ctx, item, fmt.Errorf("install policy: %w", err))
-	}
-	if err := m.backend.VerifyPolicy(ctx, spec); err != nil {
-		_ = m.backend.StopEngine(context.Background(), handle)
-		_ = m.cleanupStaleLocked(context.Background(), spec)
-		return m.recordStartFailureLocked(ctx, item, fmt.Errorf("verify policy: %w", err))
 	}
 	inst := &runtimeInstance{handle: handle, spec: spec}
 	m.runtime[item.ID] = inst
 	item.State = StateRunning
 	item.LastError = ""
-	item.CoreVersion = version
+	item.CoreVersion = spec.CoreVersion
 	item.Device = spec.Device
 	item.UpdatedAt = m.now().UTC()
 	if err := m.updateLocked(ctx, item); err != nil {
-		_ = m.backend.StopEngine(context.Background(), handle)
-		_ = m.cleanupStaleLocked(context.Background(), spec)
+		m.stopLaunchedLocked(handle, spec)
 		delete(m.runtime, item.ID)
 		return Interface{}, err
 	}
 	go m.watch(item.ID, inst)
 	go m.watchPolicy(item.ID, inst)
 	return item, nil
+}
+
+// launchLocked starts an engine and installs/verifies its policy without
+// touching the interfaces row or the running map. A caller can therefore start
+// a candidate configuration while the persisted interface still describes the
+// previous configuration; if the candidate fails, the previous runtime and
+// database row can be restored without ever persisting the failed candidate.
+func (m *Manager) launchLocked(ctx context.Context, item Interface, version string) (EngineHandle, EngineSpec, error) {
+	if version == "" {
+		prepared, err := m.preparedCoreLocked(ctx)
+		if err != nil {
+			return nil, EngineSpec{}, err
+		}
+		version = prepared
+	}
+	if version == "" {
+		return nil, EngineSpec{}, ErrCoreNotReady
+	}
+	if err := m.ensureRuntimeLocked(ctx, version); err != nil {
+		return nil, EngineSpec{}, err
+	}
+	spec, err := m.buildSpec(ctx, item, version)
+	if err != nil {
+		return nil, EngineSpec{}, err
+	}
+	if err := m.backend.CheckConflicts(ctx, spec); err != nil {
+		return nil, EngineSpec{}, fmt.Errorf("check stale resources: %w", err)
+	}
+	if err := m.cleanupStaleLocked(ctx, spec); err != nil {
+		return nil, EngineSpec{}, fmt.Errorf("clean stale policy: %w", err)
+	}
+	handle, err := m.backend.StartEngine(ctx, spec)
+	if err != nil {
+		return nil, EngineSpec{}, err
+	}
+	if err := m.backend.InstallPolicy(ctx, spec); err != nil {
+		m.stopLaunchedLocked(handle, spec)
+		return nil, EngineSpec{}, fmt.Errorf("install policy: %w", err)
+	}
+	if err := m.backend.VerifyPolicy(ctx, spec); err != nil {
+		m.stopLaunchedLocked(handle, spec)
+		return nil, EngineSpec{}, fmt.Errorf("verify policy: %w", err)
+	}
+	if !engineHandleAlive(handle) {
+		m.stopLaunchedLocked(handle, spec)
+		return nil, EngineSpec{}, fmt.Errorf("engine exited before the interface became ready")
+	}
+	return handle, spec, nil
+}
+
+func (m *Manager) stopLaunchedLocked(handle EngineHandle, spec EngineSpec) {
+	ctx, cancel := context.WithTimeout(context.Background(), rollbackOperationTimeout)
+	defer cancel()
+	if handle != nil {
+		_ = m.backend.StopEngine(ctx, handle)
+	}
+	_ = m.cleanupStaleLocked(ctx, spec)
+}
+
+func engineHandleAlive(handle EngineHandle) bool {
+	if handle == nil {
+		return false
+	}
+	select {
+	case <-handle.Done():
+		return false
+	default:
+		return true
+	}
 }
 
 func (m *Manager) recordStartFailureLocked(ctx context.Context, item Interface, cause error) (Interface, error) {
@@ -401,20 +451,57 @@ func (m *Manager) Stop(ctx context.Context, id string) (Interface, error) {
 	if err != nil {
 		return Interface{}, err
 	}
-	if err := m.stopRuntimeLocked(ctx, id, item); err != nil {
-		item.State = StateError
-		item.LastError = err.Error()
-		item.UpdatedAt = m.now().UTC()
-		_ = m.updateLocked(ctx, item)
+	opCtx, cancel := detachedOperationContext(ctx, runtimeOperationTimeout)
+	defer cancel()
+	if err := m.stopRuntimeLocked(opCtx, id, item); err != nil {
+		// If the engine could not be stopped, keep reflecting the previous
+		// state. If it did stop and only cleanup failed, the interface is no
+		// longer running and must never be shown as running.
+		if m.runtime[id] == nil {
+			item.State = StateError
+			item.LastError = err.Error()
+			item.UpdatedAt = m.now().UTC()
+			_ = m.updateLocked(opCtx, item)
+		}
 		return Interface{}, err
 	}
 	item.State = StateStopped
 	item.LastError = ""
 	item.UpdatedAt = m.now().UTC()
-	if err := m.updateLocked(ctx, item); err != nil {
+	if err := m.updateLocked(opCtx, item); err != nil {
 		return Interface{}, err
 	}
 	return item, nil
+}
+
+// Restart rebuilds the current configuration with the same exit. It is a
+// deliberate stop/start, not a switch, so a failed start leaves the interface
+// in the error state rather than restoring the previous engine.
+func (m *Manager) Restart(ctx context.Context, id string) (Interface, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.shutdown {
+		return Interface{}, ErrBackend
+	}
+	item, err := m.get(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Interface{}, ErrNotFound
+	}
+	if err != nil {
+		return Interface{}, err
+	}
+	opCtx, cancel := detachedOperationContext(ctx, runtimeOperationTimeout)
+	defer cancel()
+	if m.runtime[id] != nil {
+		if err := m.stopRuntimeLocked(opCtx, id, item); err != nil {
+			if m.runtime[id] != nil {
+				return Interface{}, err
+			}
+			// The engine is stopped; continue and let the launch step rebuild
+			// the policy. launchLocked re-checks and cleans stale resources.
+		}
+	}
+	return m.startLocked(opCtx, item)
 }
 
 // stopRuntimeLocked stops the engine and removes only TunFlow-owned runtime
@@ -425,11 +512,13 @@ func (m *Manager) stopRuntimeLocked(ctx context.Context, id string, item Interfa
 	if inst != nil {
 		inst.stopping = true
 		spec = inst.spec
-		delete(m.runtime, id)
 		if err := m.backend.StopEngine(ctx, inst.handle); err != nil {
-			_ = m.cleanupStaleLocked(context.Background(), spec)
+			// The engine may still be alive. Keep it visible so a failed stop
+			// never leaves the runtime map claiming a different truth.
+			inst.stopping = false
 			return fmt.Errorf("stop engine: %w", err)
 		}
+		delete(m.runtime, id)
 	}
 	return m.cleanupStaleLocked(ctx, spec)
 }
@@ -453,10 +542,18 @@ func (m *Manager) Delete(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if err := m.stopRuntimeLocked(ctx, id, item); err != nil {
+	opCtx, cancel := detachedOperationContext(ctx, runtimeOperationTimeout)
+	defer cancel()
+	if err := m.stopRuntimeLocked(opCtx, id, item); err != nil {
+		if m.runtime[id] == nil {
+			item.State = StateError
+			item.LastError = err.Error()
+			item.UpdatedAt = m.now().UTC()
+			_ = m.updateLocked(opCtx, item)
+		}
 		return err
 	}
-	if _, err := m.db.ExecContext(ctx, `DELETE FROM interfaces WHERE id = ?`, id); err != nil {
+	if _, err := m.db.ExecContext(opCtx, `DELETE FROM interfaces WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("interface: delete: %w", err)
 	}
 	_ = os.RemoveAll(m.interfaceRuntimeDir(id))
@@ -477,7 +574,9 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (Int
 	if err != nil {
 		return Interface{}, err
 	}
-	wasRunning := old.State == StateRunning || m.runtime[id] != nil
+	// The runtime map is the authority for whether an engine exists. The
+	// persisted state is only the last committed view.
+	wasRunning := m.runtime[id] != nil
 	next := old
 	next.Name = normalized.Name
 	next.SourceIP = normalized.SourceIP
@@ -485,11 +584,13 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (Int
 	next.NodeID = normalized.NodeID
 	next.NodeName = ""
 	if next.ExitMode == ExitModeNode {
-		selectedNode, err := m.requireNode(ctx, next.NodeID)
-		if err != nil {
-			return Interface{}, err
+		if !wasRunning {
+			selectedNode, err := m.requireNode(ctx, next.NodeID)
+			if err != nil {
+				return Interface{}, err
+			}
+			next.NodeName = selectedNode.Name
 		}
-		next.NodeName = selectedNode.Name
 	}
 	next.Socks5Host = normalized.Socks5Host
 	next.Socks5Port = normalized.Socks5Port
@@ -506,32 +607,99 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (Int
 		return next, nil
 	}
 
-	// Apply while running: stop the old engine, persist the candidate, start
-	// it, and restore the previous configuration if the new one cannot run.
-	if err := m.stopRuntimeLocked(ctx, id, old); err != nil {
+	// A running switch is destructive once the old engine stops. Detach the
+	// database, process and routing work from the HTTP request so closing the
+	// browser or cancelling the request cannot strand the interface between
+	// configurations. Rollback gets its own independent timeout below.
+	opCtx, cancel := detachedOperationContext(ctx, switchOperationTimeout)
+	defer cancel()
+
+	guardedNodes := guardNodeIDs(old, next)
+	if err := m.acquireNodeGuardsLocked(opCtx, id, guardedNodes); err != nil {
 		return Interface{}, err
 	}
-	next.State = StateStopped
-	next.LastError = ""
-	if err := m.updateLocked(ctx, next); err != nil {
-		return Interface{}, err
+	defer m.releaseNodeGuards(id, guardedNodes)
+
+	if next.ExitMode == ExitModeNode {
+		selectedNode, err := m.requireNode(opCtx, next.NodeID)
+		if err != nil {
+			return Interface{}, err
+		}
+		next.NodeName = selectedNode.Name
 	}
-	applied, applyErr := m.startLocked(ctx, next)
-	if applyErr == nil {
-		return applied, nil
+	if err := m.stopRuntimeLocked(opCtx, id, old); err != nil {
+		if m.runtime[id] != nil {
+			// The engine could not be stopped. Do not touch the persisted
+			// configuration; the old runtime is still present.
+			return Interface{}, err
+		}
+		// The engine stopped but cleanup reported an error. Try to put the
+		// previous configuration back before telling the caller what happened.
+		return m.restorePreviousLocked(old, false, fmt.Errorf("stop previous runtime: %w", err))
 	}
 
-	restore := old
-	restore.State = StateStopped
-	restore.LastError = ""
-	restore.UpdatedAt = m.now().UTC()
-	if err := m.updateLocked(ctx, restore); err != nil {
-		return Interface{}, fmt.Errorf("apply failed: %v; restore failed: %w", applyErr, err)
+	// The candidate is started without changing the interfaces row. While it
+	// is being verified the old configuration stays both persisted and
+	// node-guarded, so a subscription refresh cannot invalidate the rollback.
+	handle, spec, applyErr := m.launchLocked(opCtx, next, next.CoreVersion)
+	if applyErr != nil {
+		return m.restorePreviousLocked(old, false, applyErr)
 	}
-	if _, restoreErr := m.startLocked(ctx, restore); restoreErr != nil {
-		return Interface{}, fmt.Errorf("apply failed: %v; restore failed: %v", applyErr, restoreErr)
+
+	applied := next
+	applied.State = StateRunning
+	applied.LastError = ""
+	applied.CoreVersion = spec.CoreVersion
+	applied.Device = spec.Device
+	applied.UpdatedAt = m.now().UTC()
+	if err := m.updateLocked(opCtx, applied); err != nil {
+		m.stopLaunchedLocked(handle, spec)
+		return m.restorePreviousLocked(old, false, fmt.Errorf("persist new configuration: %w", err))
 	}
-	return Interface{}, fmt.Errorf("apply failed and previous configuration was restored: %w", applyErr)
+
+	// A process can exit in the small window between verification and the
+	// database commit. If it did, undo the committed candidate rather than
+	// returning a running interface whose engine is already gone.
+	if !engineHandleAlive(handle) {
+		m.stopLaunchedLocked(handle, spec)
+		return m.restorePreviousLocked(old, true, fmt.Errorf("engine exited before the switch completed"))
+	}
+
+	inst := &runtimeInstance{handle: handle, spec: spec}
+	m.runtime[id] = inst
+	go m.watch(id, inst)
+	go m.watchPolicy(id, inst)
+	return applied, nil
+}
+
+// restorePreviousLocked rebuilds the old configuration after a failed switch.
+// persistedCandidate reports whether the candidate had already been committed
+// to the interfaces row; in that case the old configuration must be written
+// back before starting it.
+func (m *Manager) restorePreviousLocked(old Interface, persistedCandidate bool, cause error) (Interface, error) {
+	rollbackCtx, cancel := context.WithTimeout(context.Background(), rollbackOperationTimeout)
+	defer cancel()
+
+	if persistedCandidate {
+		restore := old
+		restore.State = StateStopped
+		restore.LastError = ""
+		restore.UpdatedAt = m.now().UTC()
+		if err := m.updateLocked(rollbackCtx, restore); err != nil {
+			m.logger.Error("interface switch could not persist previous configuration",
+				"interface_id", old.ID, "apply_error", cause, "rollback_error", err)
+			return Interface{}, fmt.Errorf("%w: persist previous configuration: %v", ErrRollbackFailed, err)
+		}
+	}
+
+	if _, err := m.startLocked(rollbackCtx, old); err != nil {
+		m.logger.Error("interface switch rollback failed",
+			"interface_id", old.ID, "apply_error", cause, "rollback_error", err)
+		return Interface{}, fmt.Errorf("%w: %v (new configuration error: %v)", ErrRollbackFailed, err, cause)
+	}
+	m.logger.Warn("interface switch failed; previous configuration restored",
+		"interface_id", old.ID, "apply_error", cause)
+	return Interface{}, fmt.Errorf("%w: %v", ErrApplyFailed, cause)
 }
 
 func (m *Manager) updateLocked(ctx context.Context, item Interface) error {
@@ -554,6 +722,12 @@ func (m *Manager) updateLocked(ctx context.Context, item Interface) error {
 func (m *Manager) Restore(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// No interface operation can be in flight while the controller starts.
+	// Guards left by a crash describe work that is no longer running and must
+	// not keep nodes protected forever.
+	if _, err := m.db.ExecContext(ctx, `DELETE FROM node_guards`); err != nil {
+		return fmt.Errorf("interface: clear stale node guards: %w", err)
+	}
 	items, err := m.listLocked(ctx)
 	if err != nil {
 		return err
@@ -684,7 +858,7 @@ func (m *Manager) Runtime(ctx context.Context) (RuntimeStatus, error) {
 	if err != nil {
 		return RuntimeStatus{}, err
 	}
-	return RuntimeStatus{Ready: version != "", Version: version, Arch: currentArch()}, nil
+	return m.runtimeStatusLocked(version != "", version), nil
 }
 
 func (m *Manager) PrepareCore(ctx context.Context, version string) (RuntimeStatus, error) {
@@ -696,7 +870,7 @@ func (m *Manager) PrepareCore(ctx context.Context, version string) (RuntimeStatu
 			return RuntimeStatus{}, err
 		}
 		if prepared != "" {
-			return RuntimeStatus{Ready: true, Version: prepared, Arch: currentArch()}, nil
+			return m.runtimeStatusLocked(true, prepared), nil
 		}
 		artifacts, err := m.artifacts.ListArtifacts(ctx)
 		if err != nil {
@@ -719,7 +893,20 @@ func (m *Manager) PrepareCore(ctx context.Context, version string) (RuntimeStatu
 	if err := m.prepareCoreLocked(ctx, version); err != nil {
 		return RuntimeStatus{}, err
 	}
-	return RuntimeStatus{Ready: true, Version: version, Arch: currentArch()}, nil
+	return m.runtimeStatusLocked(true, version), nil
+}
+
+func (m *Manager) runtimeStatusLocked(ready bool, version string) RuntimeStatus {
+	status := RuntimeStatus{Ready: ready, Version: version, Arch: currentArch()}
+	for _, inst := range m.runtime {
+		if inst.stopping || !engineHandleAlive(inst.handle) {
+			continue
+		}
+		status.Running = true
+		status.RunningInterfaces++
+		status.RunningVersion = inst.spec.CoreVersion
+	}
+	return status
 }
 
 func (m *Manager) ensureRuntimeLocked(ctx context.Context, version string) error {

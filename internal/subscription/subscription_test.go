@@ -34,6 +34,12 @@ const testSubscriptionYAML = `proxies:
     server: 203.0.113.20
     port: 443
     password: fixture-password
+  - name: Chained
+    type: trojan
+    server: 203.0.113.30
+    port: 443
+    password: fixture-password
+    dialer-proxy: HK-1
 rules:
   - MATCH,DIRECT
 dns:
@@ -66,8 +72,8 @@ func TestParseSubscriptionOnlyReadsProxiesAndDeduplicates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseSubscription: %v", err)
 	}
-	if skipped != 1 {
-		t.Errorf("skipped = %d, want 1", skipped)
+	if skipped != 2 {
+		t.Errorf("skipped = %d, want 2", skipped)
 	}
 	if len(nodes) != 2 {
 		t.Fatalf("nodes = %d, want 2", len(nodes))
@@ -282,5 +288,68 @@ func TestRefreshRetainsReferencedNodeAsDetached(t *testing.T) {
 	nodes, err = manager.ListNodes(ctx)
 	if err != nil || len(nodes) != 2 {
 		t.Fatalf("ListNodes after refresh = %d, %v, want old referenced + new", len(nodes), err)
+	}
+}
+
+func TestGuardedNodesSurviveDeletionAndRefresh(t *testing.T) {
+	manager, store := newTestManager(t, nil)
+	ctx := context.Background()
+	sub, err := manager.Create(ctx, CreateSubscriptionRequest{
+		Name: "Guarded", Kind: KindYAML, Content: `proxies:
+  - name: Guarded
+    type: trojan
+    server: 203.0.113.80
+    port: 443
+    password: fixture-password
+`,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	nodes, err := manager.ListNodes(ctx)
+	if err != nil || len(nodes) != 1 {
+		t.Fatalf("ListNodes: %d, %v", len(nodes), err)
+	}
+	nodeID := nodes[0].ID
+	if _, err := store.DB().ExecContext(ctx, `INSERT INTO node_guards
+		(node_id, owner_interface_id, created_at)
+		VALUES (?, 'if_switch', '2026-12-18T00:00:00Z')`, nodeID); err != nil {
+		t.Fatalf("insert guard: %v", err)
+	}
+	if err := manager.Delete(ctx, sub.ID); !errors.Is(err, ErrSubscriptionInUse) {
+		t.Fatalf("Delete guarded subscription = %v, want ErrSubscriptionInUse", err)
+	}
+
+	newContent := `proxies:
+  - name: Replacement
+    type: trojan
+    server: 203.0.113.81
+    port: 443
+    password: fixture-password
+`
+	if _, err := manager.Update(ctx, sub.ID, UpdateSubscriptionRequest{Content: &newContent}); err != nil {
+		t.Fatalf("refresh guarded subscription: %v", err)
+	}
+	if guarded, ok, err := manager.GetNode(ctx, nodeID); err != nil || !ok {
+		t.Fatalf("guarded node disappeared during refresh: ok=%v err=%v", ok, err)
+	} else if !guarded.Detached || len(guarded.Sources) != 0 {
+		t.Fatalf("guarded node after refresh = %+v, want detached", guarded)
+	}
+
+	if _, err := store.DB().ExecContext(ctx, `DELETE FROM node_guards WHERE node_id = ?`, nodeID); err != nil {
+		t.Fatalf("release guard: %v", err)
+	}
+	finalContent := `proxies:
+  - name: Final
+    type: trojan
+    server: 203.0.113.82
+    port: 443
+    password: fixture-password
+`
+	if _, err := manager.Update(ctx, sub.ID, UpdateSubscriptionRequest{Content: &finalContent}); err != nil {
+		t.Fatalf("refresh after guard release: %v", err)
+	}
+	if _, ok, err := manager.GetNode(ctx, nodeID); err != nil || ok {
+		t.Fatalf("released orphan node still present: ok=%v err=%v", ok, err)
 	}
 }

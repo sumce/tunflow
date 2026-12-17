@@ -59,6 +59,8 @@ type fakeBackend struct {
 	installCalls      int
 	repairCalls       int
 	verifyNeedsRepair bool
+	startHook         func(EngineSpec) error
+	diagnose          []DiagnosticCheck
 }
 
 func (f *fakeBackend) FreeBytes(string) (uint64, error)                 { return 1 << 40, nil }
@@ -68,11 +70,20 @@ func (f *fakeBackend) CheckConflicts(context.Context, EngineSpec) error {
 	defer f.mu.Unlock()
 	return f.conflictErr
 }
-func (f *fakeBackend) StartEngine(_ context.Context, spec EngineSpec) (EngineHandle, error) {
+func (f *fakeBackend) StartEngine(ctx context.Context, spec EngineSpec) (EngineHandle, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.handle = newFakeHandle()
 	f.started = append(f.started, spec)
+	hook := f.startHook
+	f.mu.Unlock()
+	if hook != nil {
+		if err := hook(spec); err != nil {
+			return nil, err
+		}
+	}
 	return f.handle, nil
 }
 func (f *fakeBackend) InstallPolicy(_ context.Context, spec EngineSpec) error {
@@ -104,6 +115,20 @@ func (f *fakeBackend) VerifyPolicy(context.Context, EngineSpec) error {
 		return errors.New("synthetic missing policy")
 	}
 	return nil
+}
+func (f *fakeBackend) DiagnosePolicy(context.Context, EngineSpec) []DiagnosticCheck {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.diagnose != nil {
+		return append([]DiagnosticCheck(nil), f.diagnose...)
+	}
+	return []DiagnosticCheck{
+		{ID: "tun", Status: DiagnosticOK},
+		{ID: "policyRule", Status: DiagnosticOK},
+		{ID: "policyRoute", Status: DiagnosticOK},
+		{ID: "nftables", Status: DiagnosticOK},
+		{ID: "firewall4", Status: DiagnosticOK},
+	}
 }
 func (f *fakeBackend) StopEngine(_ context.Context, handle EngineHandle) error {
 	f.mu.Lock()
@@ -188,6 +213,7 @@ type fakeDelayBackend struct {
 	spec   DelaySpec
 	delay  int
 	config string
+	err    error
 }
 
 func (f *fakeDelayBackend) ProbeNode(_ context.Context, spec DelaySpec) (int, error) {
@@ -195,7 +221,7 @@ func (f *fakeDelayBackend) ProbeNode(_ context.Context, spec DelaySpec) (int, er
 	if data, err := os.ReadFile(spec.ConfigPath); err == nil {
 		f.config = string(data)
 	}
-	return f.delay, nil
+	return f.delay, f.err
 }
 
 func TestManagerLifecycleAndApplyRollback(t *testing.T) {

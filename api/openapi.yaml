@@ -12,9 +12,10 @@ info:
     modules are implemented. Core release resolution is available under
     `/api/v1/core/releases/resolve`, archive download/verification under
     `/api/v1/core/downloads` and `/api/v1/core/artifacts`, runtime preparation
-    under `/api/v1/core/runtime`, the M1 MVP interface lifecycle under
-    `/api/v1/interfaces`, and the alpha.2 subscription/node catalog under
-    `/api/v1/subscriptions` and `/api/v1/nodes`.
+    under `/api/v1/core/runtime`, the M1 MVP interface lifecycle, guarded
+    running switches, restart and diagnostics under `/api/v1/interfaces`, and
+    the alpha.2 subscription/node catalog under `/api/v1/subscriptions` and
+    `/api/v1/nodes`.
   license:
     name: MIT
     url: https://opensource.org/licenses/MIT
@@ -27,7 +28,7 @@ tags:
   - name: Core
     description: Mihomo core release metadata, archive downloads, local artifacts and prepared runtime
   - name: Interfaces
-    description: M1 MVP virtual interface lifecycle, TUN/policy runtime and SOCKS5 exit
+    description: M1 MVP virtual interface lifecycle, TUN/policy runtime, SOCKS5/node exit, guarded switches and layered diagnostics
   - name: Subscriptions
     description: Subscription sources, manual refresh and the deduplicated node catalog
   - name: Nodes
@@ -543,8 +544,14 @@ paths:
         or subscription/manual node exit; omitting exitMode keeps the current
         mode. If it is running, the new configuration is applied and the
         previous running configuration is restored when the new engine or
-        policy cannot be verified. Empty credential fields keep the stored
-        credentials. Same-origin write protection applies.
+        policy cannot be verified. Once a running switch begins, its runtime
+        and rollback work is independent of the HTTP request lifetime, and
+        both the old and candidate node references are protected from a
+        concurrent subscription refresh. A failed candidate with a successful
+        restore returns `409 apply_failed_restored`; a failed restore returns
+        `500 rollback_failed` and leaves the interface non-running. Empty
+        credential fields keep the stored credentials. Same-origin write
+        protection applies.
       parameters:
         - $ref: "#/components/parameters/InterfaceId"
       requestBody:
@@ -578,12 +585,24 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-        "500":
-          description: Apply failed; previous running configuration was restored when possible
+        "409":
+          description: New configuration failed; previous configuration was restored
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: apply_failed_restored
+                message: new configuration failed; previous configuration was restored
+        "500":
+          description: Previous configuration could not be restored, or an unexpected internal error occurred
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: rollback_failed
+                message: previous configuration could not be restored; the interface is not running
     delete:
       tags:
         - Interfaces
@@ -680,6 +699,86 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "500":
           description: Stop or cleanup failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/interfaces/{id}/restart:
+    post:
+      tags:
+        - Interfaces
+      operationId: restartInterface
+      summary: Restart the interface with its current configuration
+      description: |
+        Stops the current engine and policy, then launches the persisted
+        configuration again. A failed restart leaves the interface in the
+        `error` state; it does not silently restore a previous engine.
+        Same-origin write protection applies.
+      parameters:
+        - $ref: "#/components/parameters/InterfaceId"
+      responses:
+        "200":
+          description: Interface running after the restart
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Interface"
+        "403":
+          description: Untrusted write request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Interface not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Core runtime is not prepared
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Restart failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/interfaces/{id}/diagnostics:
+    get:
+      tags:
+        - Interfaces
+      operationId: diagnoseInterface
+      summary: Inspect each runtime layer and test proxy egress
+      description: |
+        Reports the live engine process, TUN device, policy rule, policy route,
+        nftables table, firewall4 allow rules, exit connectivity, and an actual
+        HTTP request through the selected exit. `overall` is `healthy` only
+        when every required check passes. The proxy egress probe uses a
+        short-lived Mihomo process and does not change the interface or system
+        policy. A server-side result still cannot prove that a specific LAN
+        client traversed the TUN; that final check is performed from the test
+        device.
+      parameters:
+        - $ref: "#/components/parameters/InterfaceId"
+      responses:
+        "200":
+          description: Live interface diagnostics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InterfaceDiagnostics"
+        "404":
+          description: Interface not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Unexpected internal error while inspecting the interface
           content:
             application/json:
               schema:
@@ -1028,8 +1127,10 @@ paths:
         engine with only this node, no TUN listener and loopback controller
         only, asks Mihomo for the proxy delay, and removes the probe runtime
         directory. The result is not persisted. A missing verified core returns
-        409 `core_not_prepared`; probe failures return 502 `delay_failed`.
-        Same-origin write protection applies.
+        409 `core_not_prepared`. A probe timeout returns 504 `delay_timeout`,
+        an unavailable proxy returns 502 `delay_unavailable`, and other probe
+        failures return 502 `delay_failed`. Same-origin write protection
+        applies.
       parameters:
         - $ref: "#/components/parameters/NodeId"
       responses:
@@ -1059,6 +1160,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "502":
           description: Mihomo probe failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "504":
+          description: The node did not respond to the probe in time
           content:
             application/json:
               schema:
@@ -1386,6 +1493,9 @@ components:
         - ready
         - version
         - arch
+        - running
+        - runningInterfaces
+        - runningVersion
       properties:
         ready:
           type: boolean
@@ -1394,6 +1504,16 @@ components:
           pattern: '^v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$|^$'
         arch:
           type: string
+        running:
+          type: boolean
+          description: True when a live Mihomo engine owned by an interface is running
+        runningInterfaces:
+          type: integer
+          minimum: 0
+          description: Number of interfaces whose engine process is currently alive
+        runningVersion:
+          type: string
+          description: Core version used by the running engine; empty when not running
     InterfaceState:
       type: string
       enum:
@@ -1470,6 +1590,60 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Interface"
+    InterfaceDiagnosticCheck:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - status
+        - message
+      properties:
+        id:
+          type: string
+          description: |
+            One of `engine`, `tun`, `policyRule`, `policyRoute`, `nftables`,
+            `firewall4`, `nodeConnectivity`, or `proxyEgress`.
+        status:
+          type: string
+          enum:
+            - ok
+            - failed
+            - skipped
+        message:
+          type: string
+          description: Safe user-facing explanation; empty for a successful check without extra detail
+        latencyMs:
+          type: integer
+          minimum: 0
+          description: Measured proxy egress latency when the `proxyEgress` check succeeds
+    InterfaceDiagnostics:
+      type: object
+      additionalProperties: false
+      required:
+        - interfaceId
+        - state
+        - overall
+        - checkedAt
+        - checks
+      properties:
+        interfaceId:
+          type: string
+        state:
+          $ref: "#/components/schemas/InterfaceState"
+        overall:
+          type: string
+          enum:
+            - healthy
+            - degraded
+            - failed
+            - stopped
+        checkedAt:
+          type: string
+          format: date-time
+        checks:
+          type: array
+          items:
+            $ref: "#/components/schemas/InterfaceDiagnosticCheck"
     InterfaceRequest:
       type: object
       additionalProperties: false
@@ -1747,9 +1921,10 @@ components:
             `upstream_error`, `invalid_metadata`, `upstream_timeout`,
             `download_busy`, `download_not_found`, `forbidden`,
             `interface_not_found`, `interface_exists`, `core_not_prepared`,
+            `apply_failed_restored`, `rollback_failed`,
             `subscription_not_found`, `subscription_in_use`,
             `subscription_refresh_failed`, `node_not_found`, `node_in_use`,
-            `node_managed`, `delay_failed`,
+            `node_managed`, `delay_failed`, `delay_timeout`, `delay_unavailable`,
             `internal_error`, `not_found` and `method_not_allowed`.
         message:
           type: string

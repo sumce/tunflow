@@ -22,6 +22,8 @@ type InterfaceService interface {
 	Delete(ctx context.Context, id string) error
 	Start(ctx context.Context, id string) (iface.Interface, error)
 	Stop(ctx context.Context, id string) (iface.Interface, error)
+	Restart(ctx context.Context, id string) (iface.Interface, error)
+	Diagnose(ctx context.Context, id string) (iface.Diagnostics, error)
 	Runtime(ctx context.Context) (iface.RuntimeStatus, error)
 	PrepareCore(ctx context.Context, version string) (iface.RuntimeStatus, error)
 }
@@ -49,9 +51,12 @@ type InterfaceListResponse struct {
 }
 
 type RuntimeStatusResponse struct {
-	Ready   bool   `json:"ready"`
-	Version string `json:"version"`
-	Arch    string `json:"arch"`
+	Ready             bool   `json:"ready"`
+	Version           string `json:"version"`
+	Arch              string `json:"arch"`
+	Running           bool   `json:"running"`
+	RunningInterfaces int    `json:"runningInterfaces"`
+	RunningVersion    string `json:"runningVersion"`
 }
 
 type interfaceWriteRequest struct {
@@ -229,6 +234,35 @@ func (h *handler) handleStopInterface(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.newInterfaceResponse(r.Context(), item))
 }
 
+func (h *handler) handleRestartInterface(w http.ResponseWriter, r *http.Request) {
+	if h.interfaces == nil {
+		writeInternalError(w)
+		return
+	}
+	if !h.authorizeWrite(w, r) {
+		return
+	}
+	item, err := h.interfaces.Restart(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeInterfaceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, h.newInterfaceResponse(r.Context(), item))
+}
+
+func (h *handler) handleDiagnoseInterface(w http.ResponseWriter, r *http.Request) {
+	if h.interfaces == nil {
+		writeInternalError(w)
+		return
+	}
+	diagnostics, err := h.interfaces.Diagnose(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeInterfaceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, diagnostics)
+}
+
 func (h *handler) handleGetRuntime(w http.ResponseWriter, r *http.Request) {
 	if h.interfaces == nil {
 		writeInternalError(w)
@@ -273,6 +307,10 @@ func writeInterfaceError(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusConflict, ErrorResponse{Error: "interface_exists", Message: "only one interface is supported in this MVP"})
 	case errors.Is(err, iface.ErrCoreNotReady):
 		writeJSON(w, http.StatusConflict, ErrorResponse{Error: "core_not_prepared", Message: "prepare a verified Mihomo core first"})
+	case errors.Is(err, iface.ErrApplyFailed):
+		writeJSON(w, http.StatusConflict, ErrorResponse{Error: "apply_failed_restored", Message: "new configuration failed; previous configuration was restored"})
+	case errors.Is(err, iface.ErrRollbackFailed):
+		writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: "rollback_failed", Message: "previous configuration could not be restored; the interface is not running"})
 	default:
 		writeInternalError(w)
 	}

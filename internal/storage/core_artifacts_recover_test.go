@@ -41,19 +41,30 @@ func TestRecoverCleansResidueAndKeepsValidArtifacts(t *testing.T) {
 	}
 
 	// Extra unregistered file for a version that already has a valid record.
-	extraForHealthy := filepath.Join(cs.artifactsDir, "v1.0.0", "linux", "amd64", "extra-v1.0.0.gz")
-	if err := os.WriteFile(extraForHealthy, []byte("orphan"), 0o600); err != nil {
+	// It must carry the strict Resolver-supported asset name for that version
+	// and architecture and valid gzip content to be recognized as an
+	// interrupted-commit residue. The recorded artifact for v1.0.0 uses a
+	// non-canonical name, so the supported name is unregistered and removable.
+	extraForHealthy := filepath.Join(cs.artifactsDir, "v1.0.0", "linux", "amd64", testSupportedAssetName("amd64", "v1.0.0"))
+	if err := os.WriteFile(extraForHealthy, testGzipContent(t, "orphan-v1.0.0"), 0o600); err != nil {
 		t.Fatalf("write extra artifact: %v", err)
 	}
 
 	// Orphan files in managed layout (crash between rename and DB commit).
-	orphanAmd64 := filepath.Join(cs.artifactsDir, "v1.0.5", "linux", "amd64", testAssetName("amd64", "v1.0.5"))
+	orphanAmd64 := filepath.Join(cs.artifactsDir, "v1.0.5", "linux", "amd64", testSupportedAssetName("amd64", "v1.0.5"))
 	orphanArm64 := filepath.Join(cs.artifactsDir, "v1.0.6", "linux", "arm64", testAssetName("arm64", "v1.0.6"))
-	for _, path := range []string{orphanAmd64, orphanArm64} {
+	for _, orphan := range []struct {
+		path    string
+		payload string
+	}{
+		{orphanAmd64, "orphan-amd64"},
+		{orphanArm64, "orphan-arm64"},
+	} {
+		path := orphan.path
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatalf("MkdirAll(%q): %v", filepath.Dir(path), err)
 		}
-		if err := os.WriteFile(path, []byte("orphan"), 0o600); err != nil {
+		if err := os.WriteFile(path, testGzipContent(t, orphan.payload), 0o600); err != nil {
 			t.Fatalf("write orphan: %v", err)
 		}
 	}
@@ -270,7 +281,7 @@ func TestCoreStoreRejectsSymlinkedCoresDirectory(t *testing.T) {
 	if err := os.MkdirAll(externalStaging, 0o700); err != nil {
 		t.Fatalf("MkdirAll(external staging): %v", err)
 	}
-	externalFile := filepath.Join(externalStaging, "core-external.tmp")
+	externalFile := filepath.Join(externalStaging, "core-1234.tmp")
 	if err := os.WriteFile(externalFile, []byte("keep"), 0o600); err != nil {
 		t.Fatalf("write external file: %v", err)
 	}
@@ -284,7 +295,7 @@ func TestCoreStoreRejectsSymlinkedCoresDirectory(t *testing.T) {
 	}
 	// This path is lexically inside the staging directory but physically behind
 	// the symlinked cores directory; the discard must be refused.
-	if err := cs.DiscardStaging(filepath.Join(cs.stagingDir, "core-external.tmp")); err == nil {
+	if err := cs.DiscardStaging(filepath.Join(cs.stagingDir, "core-1234.tmp")); err == nil {
 		t.Error("DiscardStaging() accepted a path behind a symlinked cores directory")
 	}
 	if _, err := os.Stat(externalFile); err != nil {

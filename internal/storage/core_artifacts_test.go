@@ -262,7 +262,7 @@ func TestDiscardStaging(t *testing.T) {
 		if err := os.WriteFile(target, []byte("keep"), 0o600); err != nil {
 			t.Fatalf("write target: %v", err)
 		}
-		link := filepath.Join(cs.stagingDir, "core-link.tmp")
+		link := filepath.Join(cs.stagingDir, "core-1000004.tmp")
 		if err := os.Symlink(target, link); err != nil {
 			t.Skipf("cannot create symlink on this host: %v", err)
 		}
@@ -393,7 +393,7 @@ func TestCommitArtifactRejectsInvalidStaging(t *testing.T) {
 
 	t.Run("missing staging file", func(t *testing.T) {
 		cs, _, _ := newTestCoreStore(t)
-		missing := filepath.Join(cs.stagingDir, "core-missing.tmp")
+		missing := filepath.Join(cs.stagingDir, "core-1000001.tmp")
 		if err := cs.CommitArtifact(ctx, missing, artifact); err == nil {
 			t.Fatal("CommitArtifact() accepted a missing staging file")
 		}
@@ -408,7 +408,7 @@ func TestCommitArtifactRejectsInvalidStaging(t *testing.T) {
 
 	t.Run("staging path is a directory", func(t *testing.T) {
 		cs, _, _ := newTestCoreStore(t)
-		dir := filepath.Join(cs.stagingDir, "core-dir.tmp")
+		dir := filepath.Join(cs.stagingDir, "core-1000002.tmp")
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatalf("Mkdir(): %v", err)
 		}
@@ -423,7 +423,7 @@ func TestCommitArtifactRejectsInvalidStaging(t *testing.T) {
 		if err := os.WriteFile(target, content, 0o600); err != nil {
 			t.Fatalf("write target: %v", err)
 		}
-		link := filepath.Join(cs.stagingDir, "core-link.tmp")
+		link := filepath.Join(cs.stagingDir, "core-1000003.tmp")
 		if err := os.Symlink(target, link); err != nil {
 			t.Skipf("cannot create symlink on this host: %v", err)
 		}

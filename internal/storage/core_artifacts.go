@@ -1,13 +1,16 @@
 package storage
 
 import (
+	"compress/gzip"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 
 	"github.com/sumce/tunflow/internal/core"
 )
@@ -16,6 +19,63 @@ import (
 // the artifact cache. Each successful commit removes older rows and their files
 // beyond this limit, keeping the download cache and its disk usage bounded.
 const maxArtifactCount = 16
+
+// stagingFileNamePattern matches exactly the names produced by os.CreateTemp
+// in PrepareStaging: <stagingFilePrefix><decimal uint32><stagingFileSuffix>.
+// Anything else inside the staging directory, including names that merely start
+// with "core-" or end with ".tmp", is not owned by this module.
+var stagingFileNamePattern = regexp.MustCompile(
+	`^` + regexp.QuoteMeta(stagingFilePrefix) + `[0-9]+` + regexp.QuoteMeta(stagingFileSuffix) + `$`,
+)
+
+// isOwnedStagingFileName reports whether name is a staging file name this
+// module can have created. It is intentionally strict: an arbitrary file in
+// the staging directory (for example "core-notes.tmp" or "notes.txt") must
+// never be classified as a leftover download.
+func isOwnedStagingFileName(name string) bool {
+	return stagingFileNamePattern.MatchString(name)
+}
+
+// isOwnedArtifactName reports whether a file called name directly inside
+// <artifactsDir>/<version>/linux/<arch> is an archive this module could have
+// produced. Ownership requires both the Resolver-supported exact asset name for
+// that version and architecture and a plain file name. Generic asset-like names
+// (notes.txt, hashes.json, unrelated.zip, assets for another version or
+// architecture) are not owned.
+func isOwnedArtifactName(version, arch, name string) bool {
+	if validateVersion(version) != nil || validateArch(arch) != nil {
+		return false
+	}
+	if validateAssetName(name) != nil {
+		return false
+	}
+	return core.IsSupportedAssetName(arch, version, name)
+}
+
+// isCompleteGzipFile reports whether path is a readable, complete gzip stream
+// (all members valid). It bounds decompression so a crafted file cannot make
+// startup cleanup unbounded. Unreadable, truncated, corrupt or non-gzip files
+// return false and are therefore treated as not owned rather than removed.
+func isCompleteGzipFile(path string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+
+	reader, err := gzip.NewReader(file)
+	if err != nil {
+		return false
+	}
+	defer reader.Close()
+
+	limit := core.DefaultMaxDecompressedBytes
+	copied, err := io.Copy(io.Discard, io.LimitReader(reader, limit+1))
+	if err != nil {
+		return false
+	}
+	return copied <= limit
+}
 
 const selectArtifactSQL = `SELECT version, os, arch, asset_name, size_bytes, sha256, downloaded_at
 	FROM core_artifacts`
@@ -525,13 +585,19 @@ func (s *CoreStore) persistArtifactAndPrune(ctx context.Context, artifact core.A
 }
 
 // DiscardStaging removes a staging file owned by this module. The path must be
-// a direct child of the staging directory; any other path is rejected so this
-// method can never delete files outside the staging directory. A missing file
-// is treated as success, and the staging directory itself is never removed.
+// a direct child of the staging directory with a name in the exact format
+// PrepareStaging generates (core-<decimal digits>.tmp); any other path or name
+// is rejected before the filesystem is inspected, so this method can never
+// delete files outside the staging directory or user files kept inside it. A
+// missing file is treated as success, and the staging directory itself is never
+// removed.
 func (s *CoreStore) DiscardStaging(stagingPath string) error {
 	abs, err := s.resolveStagingPath(stagingPath)
 	if err != nil {
 		return err
+	}
+	if !isOwnedStagingFileName(filepath.Base(abs)) {
+		return fmt.Errorf("storage: %q is not a staging file created by this module", abs)
 	}
 
 	s.mu.Lock()
@@ -583,10 +649,11 @@ func artifactRecordKey(record core.Artifact) (string, bool) {
 	return artifactKey(record.Version, record.OS, record.Arch), true
 }
 
-// cleanStagingLocked removes leftover entries directly inside the staging
-// directory. The directory is private to this module (0700), and the cleanup
-// only ever touches its direct children; subdirectories and the staging
-// directory itself are left alone.
+// cleanStagingLocked removes leftover staging files directly inside the
+// staging directory. Only regular files whose name exactly matches the format
+// produced by PrepareStaging are removed; symlinks, directories, special files
+// and any other name are kept because their ownership cannot be confirmed.
+// The staging directory itself is never removed.
 func (s *CoreStore) cleanStagingLocked() error {
 	coresExists, err := checkRealDir(s.coresDir)
 	if err != nil {
@@ -608,10 +675,24 @@ func (s *CoreStore) cleanStagingLocked() error {
 	}
 	var errs []error
 	for _, entry := range entries {
-		if entry.IsDir() {
+		name := entry.Name()
+		if !isOwnedStagingFileName(name) {
 			continue
 		}
-		path := filepath.Join(s.stagingDir, entry.Name())
+		path := filepath.Join(s.stagingDir, name)
+		info, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("storage: inspect stale staging file: %w", err))
+			continue
+		}
+		// Never follow or remove a symlink; only a plain regular file with an
+		// owned name is a leftover download.
+		if !info.Mode().IsRegular() {
+			continue
+		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, fmt.Errorf("storage: remove stale staging file: %w", err))
 		}
@@ -624,11 +705,15 @@ func isRealDirEntry(entry fs.DirEntry) bool {
 }
 
 // cleanOrphanArtifactsLocked removes files below managed artifact
-// version/os/arch directories that have no matching DB record. Only the
-// managed layout is traversed: directories shaped like
-// <version>/linux/<amd64|arm64> and plain file names that pass
-// validateAssetName. Symlinked directories, unknown directories and files with
-// other names are never touched, so unrelated files are left alone.
+// version/os/arch directories that have no matching DB record and whose
+// ownership can be proven by the strict naming rule: the layout must be
+// <artifactsDir>/<valid version>/linux/<amd64|arm64> and the name must be the
+// exact Resolver-supported asset name for that version and architecture, and
+// the content must be a complete gzip stream (an interrupted commit residue).
+// Still-valid registered assets are protected even when their recorded name is
+// not a Resolver-supported name. Symlinked directories, unknown directories,
+// directories and symlinks at the file position, special files, non-gzip
+// content and all files with other names or in other layouts are left alone.
 func (s *CoreStore) cleanOrphanArtifactsLocked(registered map[string]string) error {
 	coresExists, err := checkRealDir(s.coresDir)
 	if err != nil {
@@ -689,19 +774,41 @@ func (s *CoreStore) cleanOrphanArtifactsLocked(registered map[string]string) err
 					errs = append(errs, fmt.Errorf("storage: read artifact architecture directory: %w", err))
 					continue
 				}
-				expected := registered[artifactKey(version, core.TargetOS, arch)]
+				expected, hasRegistered := registered[artifactKey(version, core.TargetOS, arch)]
 				for _, fileEntry := range fileEntries {
-					if fileEntry.IsDir() {
-						continue
-					}
 					name := fileEntry.Name()
-					if validateAssetName(name) != nil {
+					if hasRegistered && name == expected {
 						continue
 					}
-					if name == expected {
+					if !isOwnedArtifactName(version, arch, name) {
 						continue
 					}
-					if err := os.Remove(filepath.Join(archDir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					path := filepath.Join(archDir, name)
+					info, err := os.Lstat(path)
+					if errors.Is(err, fs.ErrNotExist) {
+						continue
+					}
+					if err != nil {
+						errs = append(errs, fmt.Errorf("storage: inspect orphan artifact file: %w", err))
+						continue
+					}
+					if !info.Mode().IsRegular() {
+						continue
+					}
+					// Re-check that the parent chain is still real directories
+					// below the artifact root before removing anything.
+					ok, err := s.parentChainIsRealDir(path)
+					if err != nil {
+						errs = append(errs, fmt.Errorf("storage: inspect orphan artifact directory: %w", err))
+						continue
+					}
+					if !ok {
+						continue
+					}
+					if !isCompleteGzipFile(path) {
+						continue
+					}
+					if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 						errs = append(errs, fmt.Errorf("storage: remove orphan artifact file: %w", err))
 					}
 				}
@@ -714,12 +821,15 @@ func (s *CoreStore) cleanOrphanArtifactsLocked(registered map[string]string) err
 // Recover is called once at startup, before tasks resume. It is idempotent and
 // safe to call repeatedly:
 //
-//   - leftover entries in the staging directory are removed;
+//   - leftover staging files in the exact format written by PrepareStaging are
+//     removed; any other entry in the staging directory is kept;
 //   - every stored artifact record is checked against its file (existence,
 //     size and streamed SHA-256); records whose file is missing or invalid are
 //     deleted, and corrupt files are removed;
-//   - files in the managed artifact layout that have no matching record are
-//     removed (e.g. a crash between rename and DB commit).
+//   - unregistered files in the strict managed layout whose name is the exact
+//     Resolver-supported asset name for that version and architecture and
+//     whose content is a complete gzip stream are removed (e.g. a crash between
+//     rename and DB commit); every other file is kept.
 //
 // Valid artifacts and all other tables are never modified.
 func (s *CoreStore) Recover(ctx context.Context) error {

@@ -60,7 +60,7 @@ func TestRestartRecoveryKeepsValidArtifactAndRetriesInterruptedTask(t *testing.T
 	if err := os.WriteFile(orphanPath, orphan.Data, 0o600); err != nil {
 		t.Fatalf("write orphan artifact: %v", err)
 	}
-	stagingLeftover := filepath.Join(dataDir, "cores", ".staging", "core-orphan.tmp")
+	stagingLeftover := filepath.Join(dataDir, "cores", ".staging", "core-1234.tmp")
 	if err := os.WriteFile(stagingLeftover, []byte("partial download"), 0o600); err != nil {
 		t.Fatalf("write staging leftover: %v", err)
 	}

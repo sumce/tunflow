@@ -158,6 +158,23 @@ func candidateAssetNames(arch, version string) ([]string, error) {
 	}
 }
 
+// IsSupportedAssetName reports whether name is one of the official compressed
+// asset names the resolver accepts for arch and version. It is used by the
+// storage cleanup path to distinguish this module's own release artifacts from
+// unrelated files placed in the same directory.
+func IsSupportedAssetName(arch, version, name string) bool {
+	names, err := candidateAssetNames(arch, version)
+	if err != nil {
+		return false
+	}
+	for _, candidate := range names {
+		if name == candidate {
+			return true
+		}
+	}
+	return false
+}
+
 // buildRelease selects the asset for req.Arch and validates its trusted
 // metadata. The first matching candidate wins: when the preferred asset exists
 // but its metadata is untrusted the resolver fails instead of silently falling

@@ -177,6 +177,57 @@ var migrations = []migration{
 			return err
 		},
 	},
+	{
+		version: 2,
+		name:    "core download tasks and artifacts",
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			// core_downloads stores only the state of a core archive download.
+			// Progress counters live in memory in the download manager; this
+			// table keeps the bounded task history plus metadata so the API can
+			// restore recent tasks after a restart. Timestamps are UTC RFC3339
+			// text, consistent with timestampLayout.
+			//
+			// core_artifacts has one row per (version, os, arch). The compressed
+			// archives themselves live on the filesystem (never in SQLite); this
+			// table records the size and SHA-256 that a file must still match to
+			// be considered valid.
+			statements := []string{
+				`CREATE TABLE IF NOT EXISTS core_downloads (
+					id               TEXT PRIMARY KEY,
+					version          TEXT NOT NULL,
+					os               TEXT NOT NULL,
+					arch             TEXT NOT NULL,
+					asset_name       TEXT NOT NULL,
+					state            TEXT NOT NULL,
+					bytes_downloaded INTEGER NOT NULL,
+					bytes_total      INTEGER NULL,
+					error_code       TEXT NOT NULL,
+					created_at       TEXT NOT NULL,
+					updated_at       TEXT NOT NULL,
+					completed_at     TEXT NULL
+				)`,
+				`CREATE INDEX IF NOT EXISTS idx_core_downloads_created_at ON core_downloads (created_at DESC, id DESC)`,
+				`CREATE INDEX IF NOT EXISTS idx_core_downloads_state ON core_downloads (state)`,
+				`CREATE TABLE IF NOT EXISTS core_artifacts (
+					version       TEXT NOT NULL,
+					os            TEXT NOT NULL,
+					arch          TEXT NOT NULL,
+					asset_name    TEXT NOT NULL,
+					size_bytes    INTEGER NOT NULL,
+					sha256        TEXT NOT NULL,
+					downloaded_at TEXT NOT NULL,
+					PRIMARY KEY (version, os, arch)
+				)`,
+				`CREATE INDEX IF NOT EXISTS idx_core_artifacts_downloaded_at ON core_artifacts (downloaded_at DESC)`,
+			}
+			for _, statement := range statements {
+				if _, err := tx.ExecContext(ctx, statement); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	},
 }
 
 // latestSchemaVersion is the highest migration version this binary supports.

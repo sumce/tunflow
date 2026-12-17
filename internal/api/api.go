@@ -56,6 +56,10 @@ type Config struct {
 	// GET /api/v1/core/releases/resolve. A nil value builds the default
 	// resolver backed by the fixed official GitHub Releases source.
 	Releases core.ReleaseResolver
+
+	// Downloads serves the core archive download and artifact endpoints. A
+	// nil value makes those endpoints return 500 internal_error.
+	Downloads core.CoreDownloads
 }
 
 // HealthResponse is the body returned by GET /api/v1/health.
@@ -116,6 +120,7 @@ type handler struct {
 	now           func() time.Time
 	releases      core.ReleaseResolver
 	releaseErr    error
+	downloads     core.CoreDownloads
 }
 
 func newHandler(cfg Config) *handler {
@@ -134,6 +139,7 @@ func newHandler(cfg Config) *handler {
 		webUISource:   cfg.WebUISource,
 		now:           cfg.Now,
 		releases:      cfg.Releases,
+		downloads:     cfg.Downloads,
 	}
 	if h.releases == nil {
 		resolver, err := core.NewResolver(core.ResolverOptions{})
@@ -160,6 +166,11 @@ func Mount(r chi.Router, cfg Config) {
 		api.Get("/v1/health", h.handleHealth)
 		api.Get("/v1/system/info", h.handleSystemInfo)
 		api.Get("/v1/core/releases/resolve", h.handleCoreReleaseResolve)
+		api.Get("/v1/core/downloads", h.handleListCoreDownloads)
+		api.Post("/v1/core/downloads", h.handleCreateCoreDownload)
+		api.Get("/v1/core/downloads/{id}", h.handleGetCoreDownload)
+		api.Post("/v1/core/downloads/{id}/cancel", h.handleCancelCoreDownload)
+		api.Get("/v1/core/artifacts", h.handleListCoreArtifacts)
 	})
 }
 
@@ -344,11 +355,23 @@ func (h *handler) writeResolveError(w http.ResponseWriter, r *http.Request, err 
 // responses carry the Allow header required by RFC 9110.
 func allowedMethods(path string) string {
 	switch path {
-	case "/api/v1/health", "/api/v1/system/info", "/api/v1/core/releases/resolve":
+	case "/api/v1/health", "/api/v1/system/info", "/api/v1/core/releases/resolve", "/api/v1/core/artifacts":
 		return http.MethodGet
-	default:
-		return ""
+	case "/api/v1/core/downloads":
+		return http.MethodGet + ", " + http.MethodPost
 	}
+	if rest, ok := strings.CutPrefix(path, "/api/v1/core/downloads/"); ok && rest != "" {
+		if id, isCancel := strings.CutSuffix(rest, "/cancel"); isCancel {
+			if id != "" && !strings.Contains(id, "/") {
+				return http.MethodPost
+			}
+			return ""
+		}
+		if !strings.Contains(rest, "/") {
+			return http.MethodGet
+		}
+	}
+	return ""
 }
 
 // writeJSON writes payload as a JSON response with the given status code.

@@ -203,9 +203,11 @@ paths:
         request for the active target, or a target that already has a verified
         local archive, reuses the existing task and returns `200`.
 
-        Write endpoints accept only same-origin local requests with
-        `Content-Type: application/json`; cross-origin requests are rejected
-        with `403 forbidden`. The task continues after the HTTP request ends.
+        Write endpoints accept only loopback requests with a loopback `Host`
+        and same-origin (or local Vite dev/preview) origin, and require
+        `Content-Type: application/json`; cross-origin, non-loopback or
+        non-JSON requests are rejected and no wildcard CORS headers are sent.
+        The task continues after the HTTP request ends.
       requestBody:
         required: true
         content:
@@ -353,7 +355,8 @@ paths:
         Returns the compressed release archives that were downloaded, verified
         and are still valid on disk. Entries whose file is missing or no longer
         matches the recorded size and SHA-256 are never reported. The response
-        does not expose filesystem paths or download URLs.
+        does not expose filesystem paths or download URLs. At most 16 verified
+        archives are retained; committing a new archive evicts the oldest one.
       responses:
         "200":
           description: Verified local artifacts, newest first

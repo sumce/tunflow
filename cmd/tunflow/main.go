@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sumce/tunflow/internal/core"
 	"github.com/sumce/tunflow/internal/server"
 	"github.com/sumce/tunflow/internal/storage"
 	"github.com/sumce/tunflow/web"
@@ -96,12 +97,38 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 		}
 	}()
 
+	resolver, err := core.NewResolver(core.ResolverOptions{})
+	if err != nil {
+		return err
+	}
+	coreStore, err := storage.NewCoreStore(store, *dataDir)
+	if err != nil {
+		return err
+	}
+	downloads, err := core.NewDownloadManager(ctx, core.DownloadManagerOptions{
+		Resolver:   resolver,
+		Downloader: core.NewHTTPDownloader(core.DownloaderOptions{}),
+		Store:      coreStore,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		if err := downloads.Shutdown(shutdownCtx); err != nil {
+			logger.Error("failed to stop core downloads", "error", err)
+		}
+	}()
+
 	app, err := server.New(server.Options{
 		Version:       version,
 		Logger:        logger,
 		WebDir:        *webDir,
 		WebFS:         web.Assets(),
 		WebUIEmbedded: web.Embedded(),
+		Releases:      resolver,
+		Downloads:     downloads,
 	})
 	if err != nil {
 		return err

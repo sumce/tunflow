@@ -8,8 +8,9 @@ info:
 
     The API is versioned under `/api/v1` and is served on the local loopback
     interface by default. Authentication, interface lifecycle, subscriptions,
-    core updates, topology orchestration and monitoring endpoints will be added
-    as those modules are implemented.
+    core download/install endpoints, topology orchestration and monitoring
+    endpoints will be added as those modules are implemented. Core release
+    resolution is available under `/api/v1/core/releases/resolve`.
   license:
     name: MIT
     url: https://opensource.org/licenses/MIT
@@ -19,6 +20,8 @@ servers:
 tags:
   - name: System
     description: Process health and build information
+  - name: Core
+    description: Mihomo core release metadata
 # Authentication is not part of the development baseline. The API binds to
 # loopback by default and must not be exposed to untrusted networks.
 security: []
@@ -50,6 +53,117 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SystemInfo"
+  /api/v1/core/releases/resolve:
+    get:
+      tags:
+        - Core
+      operationId: resolveCoreRelease
+      summary: Resolve a stable Mihomo release asset
+      description: |
+        Queries the fixed, official MetaCubeX/mihomo GitHub Releases source for
+        a stable release, selects the asset matching the target architecture
+        and returns trusted asset metadata. Draft and prerelease versions are
+        rejected. Only metadata is returned: no download URL, API token or
+        internal path is exposed, and no file contents are verified here.
+      parameters:
+        - name: arch
+          in: query
+          required: true
+          description: Target architecture.
+          schema:
+            type: string
+            enum:
+              - amd64
+              - arm64
+        - name: version
+          in: query
+          required: false
+          description: |
+            Stable release version to resolve, for example `v1.19.35`.
+            Omitted means the latest stable release. Empty values, path
+            separators and prerelease versions are rejected.
+          schema:
+            type: string
+            pattern: '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          example: v1.19.35
+      responses:
+        "200":
+          description: Trusted metadata for the resolved release asset
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoreRelease"
+        "400":
+          description: Invalid or missing query parameters
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: invalid_request
+                message: 'query parameter "arch" must be one of: amd64, arm64'
+        "404":
+          description: No stable release exists for the requested version (or the latest channel)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: release_not_found
+                message: requested release was not found
+        "422":
+          description: The release has no asset matching the target architecture
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: asset_not_found
+                message: release does not provide an asset for the requested architecture
+        "429":
+          description: The release source rate limit was exceeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: rate_limited
+                message: release source rate limit exceeded
+        "500":
+          description: Unexpected internal error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: internal_error
+                message: internal server error
+        "502":
+          description: |
+            The release source request failed (`upstream_error`) or the
+            returned metadata failed integrity validation (`invalid_metadata`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                upstream_error:
+                  value:
+                    error: upstream_error
+                    message: release source request failed
+                invalid_metadata:
+                  value:
+                    error: invalid_metadata
+                    message: release metadata failed integrity validation
+        "504":
+          description: The release source did not respond in time
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: upstream_timeout
+                message: release source request timed out
 components:
   schemas:
     Health:
@@ -117,3 +231,64 @@ components:
             - embedded
             - none
           description: Where the running Controller serves the WebUI from
+    CoreRelease:
+      type: object
+      additionalProperties: false
+      required:
+        - version
+        - os
+        - arch
+        - assetName
+        - sizeBytes
+        - sha256
+      properties:
+        version:
+          type: string
+          description: Stable release version including the `v` prefix
+          pattern: '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          examples:
+            - v1.19.35
+        os:
+          type: string
+          const: linux
+        arch:
+          type: string
+          enum:
+            - amd64
+            - arm64
+        assetName:
+          type: string
+          description: Full file name of the official release asset
+          examples:
+            - mihomo-linux-amd64-compatible-v1.19.35.gz
+        sizeBytes:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Asset size in bytes
+          examples:
+            - 22782316
+        sha256:
+          type: string
+          description: |
+            Lowercase 64-character SHA-256 digest published by the trusted
+            release metadata, without the `sha256:` prefix. This is asset
+            metadata only; the file contents are not verified by this endpoint.
+          pattern: '^[0-9a-f]{64}$'
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - error
+        - message
+      properties:
+        error:
+          type: string
+          description: |
+            Machine-readable error code. Known codes include `invalid_request`,
+            `release_not_found`, `asset_not_found`, `rate_limited`,
+            `upstream_error`, `invalid_metadata`, `upstream_timeout`,
+            `internal_error`, `not_found` and `method_not_allowed`.
+        message:
+          type: string
+          description: Human-readable error description

@@ -15,7 +15,8 @@
 - 资产选择：linux/amd64 依次精确匹配 `mihomo-linux-amd64-compatible-v{...}.gz`、`mihomo-linux-amd64-v1-v{...}.gz`；linux/arm64 精确匹配 `mihomo-linux-arm64-v{...}.gz`；不匹配普通 amd64（GOAMD64=v3）、v2/v3 或 go120/go123 变体。
 - 下载：HTTPS，仅允许官方发布主机/路径及白名单跳转（`github.com`、`objects.githubusercontent.com`、`release-assets.githubusercontent.com`、`github-releases.githubusercontent.com`、`objects-origin.githubusercontent.com`），限制跳数，逐跳清除认证头，不记录签名 query；流式写入私有暂存文件并同步计算 SHA-256，强制元数据 `sizeBytes`/`sha256`。
 - 压缩包校验：流式 gzip 读到 EOF，校验 CRC/ISIZE，拒绝截断与尾随垃圾，限制解压后大小（默认 256 MiB），不保留解压数据。
-- 任务与持久化：最多一个活动下载；状态 `resolving → downloading → verifying → succeeded | failed | canceled`；进度仅在内存更新，状态变化写入 SQLite；取消等待任务到达终态后才返回；关闭/重启将非终态任务标为 `failed(interrupted)`；工件按版本/平台/架构隔离，暂存 + 原子提交，工件清单只返回仍有效的文件；SQLite 追加 v2 迁移，旧 v1 `settings` 数据保留。
+- 任务与持久化：最多一个活动下载；状态 `resolving → downloading → verifying → succeeded | failed | canceled`；进度仅在内存更新，状态变化写入 SQLite；取消等待任务到达终态后才返回；终态写入在 manager 锁外按单次短超时重试，失败后进入 pending 并以后台封顶退避持续写回、关机前再尝试落盘；无法确认时不回退旧活动记录（取消接口返回 `500 internal_error`），短暂写失败解除后无需重启即可收敛；关闭/重启将非终态任务标为 `failed(interrupted)`；工件按版本/平台/架构隔离，暂存 + 原子提交，工件清单只返回仍有效的文件；SQLite 追加 v2 迁移，旧 v1 `settings` 数据保留。
+- 数据目录互斥：Controller 在 SQLite 迁移、启动恢复/清理和任务改写之前取得跨进程数据目录独占锁（Unix `flock` / Windows `LockFileEx`），持有到任务停止与数据库关闭之后；重复启动不会再清理运行中实例的暂存文件或改写其活动任务。
 - API：`GET /api/v1/core/releases/resolve`（已有）、`POST/GET /api/v1/core/downloads`、`GET /api/v1/core/downloads/{id}`、`POST /api/v1/core/downloads/{id}/cancel`、`GET /api/v1/core/artifacts`。写端点只接受本机回环且同源（或本机 Vite 开发源）的 JSON 请求，不发送通配 CORS 头。
 - WebUI：`/cores` 在既有版本查询基础上提供下载按钮、任务进度、取消/重试、已下载并校验与工件清单；仅在存在活动任务时轮询。
 
@@ -24,10 +25,11 @@
 以下测试全部离线、使用 `httptest`/临时目录/临时 SQLite，不依赖真实 GitHub、OpenWrt 设备或固定端口：
 
 - `internal/core`：发布解析（已有）+ 下载器/重定向/大小/摘要/gzip/解压上限/超时/取消/磁盘不足映射 + 任务管理器（并发、取消、关闭、重启恢复、错误码、进度仅内存）+ 31 个下载器测试与管理器测试。
-- `internal/storage`：v1→v2 迁移保留旧数据、任务/工件 CRUD 与上限、空间检查与 `ErrDiskFull` 注入、暂存/原子提交/不覆盖有效工件、路径与符号链接防护、`Recover` 清理暂存/孤儿/损坏记录、并发访问；Linux/Windows/ARM64 交叉编译通过。
+- `internal/storage`：v1→v2 迁移保留旧数据、任务/工件 CRUD 与上限、空间检查与 `ErrDiskFull` 注入、暂存/原子提交/不覆盖有效工件、路径与符号链接防护、`Recover` 严格归属清理（仅真实生成格式暂存与严格布局/资产名/完整 gzip 的未登记孤儿）、并发访问、跨进程数据目录锁；Linux/Windows/ARM64 交叉编译通过。
 - `internal/api`/`internal/server`：新端点状态码/字段/错误映射、严格 JSON（未知/重复字段、尾随、超大）、跨站/非本机 Host/非 JSON 写保护、405+Allow、SPA 不吞 API。
 - `cmd/tunflow`：启动/关闭接线与既有基线回归。
-- 前端：`cd web && npm test`（32 项通过）、`npm run lint`（0 errors/warnings）、`npm run typecheck`、`npm run build` 通过。
+- 前端：`cd web && npm test`（PR #3 审查整改后 41 项通过，其中新增取消终态校验与列表重新同步 9 项）、`npm run lint`（0 errors/warnings）、`npm run typecheck`、`npm run build` 通过。
+- `tests/integration`：PR #3 审查整改后 10 个顶层测试（含真实 SQLite 写竞争下取消与真实 `Recover` 清理归属范围），离线通过；详细记录见 [PR #3 审查整改记录](../../tests/M1.1-B-PR3-review-fixes.md)。
 
 完整命令、测试分层与覆盖矩阵见 [tests/README.md](../../tests/README.md) 与 [M1.1-B 验收清单](../../tests/M1.1-B-acceptance.md)。
 
@@ -101,8 +103,8 @@
 
 ## 5. 未验证项与原因
 
-- **OpenWrt 设备运行本轮下载校验：未执行。** 可用测试机为 OpenWrt 25.12.6 x86_64（8 GiB 内存，`/tmp` 为 tmpfs 约 3.9 GiB），没有 Go 工具链；从测试机实测 GitHub Release 资产下载速度约 4.8 KB/s（`curl` 30 秒仅取得约 0.14 MB），从开发机向测试机传输约 19 MB 的内嵌二进制同样受链路带宽限制，无法在合理时间内完成本轮真实下载或二进制部署。该环境未做任何配置修改，临时目录已清理；不以离线或 Windows 宿主结果替代 OpenWrt 结论。
+- **OpenWrt 设备运行本轮下载校验：未执行。** 可用测试机为 OpenWrt 25.12.6 x86_64（8 GiB 内存，`/tmp` 为 tmpfs 约 3.9 GiB），没有 Go 工具链；从测试机实测 GitHub Release 资产下载速度约 4.8 KB/s（`curl` 30 秒仅取得约 0.14 MB），从开发机向测试机传输约 19 MB 的内嵌二进制同样受链路带宽限制，无法在合理时间内完成本轮真实下载或二进制部署。**按该速度，22,782,316 字节的压缩包约需 79 分钟，超过下载器当前默认 15 分钟总时限；**后续需评估可配置的总时限与无进展超时并保留合理上限，本轮未扩大修复范围。该环境未做任何配置修改，临时目录已清理；不以离线或 Windows 宿主结果替代 OpenWrt 结论。
 - **ARM64 真实运行：未执行**（仅交叉编译与 amd64 主机下载 arm64 压缩包验证，未在 ARM64 CPU 上运行 Controller 或内核）。
 - **安装、激活、切换、回滚、`mihomo -v` 执行、自动更新策略、Engine/TUN/路由/防火墙：未实现、未验证**（属于后续阶段）。
-- **竞态检测：** 本机 Windows 无 C 编译器（`CGO_ENABLED=0`、无 gcc），无法在本地运行 `go test -race`；CI 的 Go job 已加入 `CGO_ENABLED=1 go test -race ./internal/core ./internal/storage ./internal/api ./internal/server` 步骤，本 PR 的 GitHub Actions 中该步骤已通过。
+- **竞态检测：** 本机 Windows 无 C 编译器（`CGO_ENABLED=0`、无 gcc），无法在本地运行 `go test -race`；CI 的 Go job 已加入 `CGO_ENABLED=1 go test -race ./internal/core ./internal/storage ./internal/api ./internal/server` 与 `CGO_ENABLED=1 go test -race -tags integration ./tests/integration/...` 步骤，结果以 PR #3 最新 Actions 为准。
 - 未做与 OpenClash 的性能对比（本轮不测 TUN/代理吞吐，也不作对比结论）。

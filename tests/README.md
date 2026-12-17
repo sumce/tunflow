@@ -1,6 +1,6 @@
 # TunFlow 测试指南与集成测试计划
 
-> 状态：开发基线 v0.1；M1.1-B（内核下载/校验/工件）已集成，离线自动化测试与宿主 Windows 真实下载联调通过（2026-12-17）；问题 1（`List` 瞬时快照）已修复并有回归测试；CI 已配置集成测试与 race 集成测试并已在本 PR 的 Actions 通过。OpenWrt 未执行，本地 `-race` 未执行
+> 状态：开发基线 v0.1；M1.1-B（内核下载/校验/工件）已集成，离线自动化测试与宿主 Windows 真实下载联调通过（2026-12-17）；问题 1（`List` 瞬时快照）已修复并有回归测试；PR #3 审查的三项 P1（数据目录互斥、取消终态写入失败、清理归属范围）已修复并有回归测试，详见 [PR #3 审查整改记录](M1.1-B-PR3-review-fixes.md)；CI 已配置集成测试与 race 集成测试并已在本 PR 的 Actions 通过。OpenWrt 未执行，本地 `-race` 未执行
 > 更新日期：2026-12-17
 
 本目录用于存放**跨包/端到端集成测试**与测试计划。开发基线阶段已经落地的自动化测试位于各 Go 包内（`*_test.go`），本文件说明现有覆盖范围、运行方式、测试约定，以及后续集成测试的规划。
@@ -15,10 +15,10 @@
 | `internal/api` | `GET /api/v1/health` 的精确字段集合、默认/自定义版本、UTC RFC3339 时间；`GET /api/v1/system/info` 的运行时字段与 WebUI 信息；未匹配 `/api/*` 的 JSON 404；错误方法的 JSON 405 与 `Allow` 头；`IsAPIPath` 边界；core downloads/artifacts 端点契约、严格 JSON（未知/重复字段、尾随、超大）、写保护（回环 Host/RemoteAddr、同源/本机 Vite 源、JSON Content-Type、无通配 CORS）、错误映射 |
 | `internal/webui` | 嵌入资源与磁盘目录两种来源；`index.html` 直出与 SPA fallback；带扩展名的缺失资源返回 404 而不回退；`/api` 路径不被吞掉；无 WebUI 时的安装提示页；磁盘优先于嵌入资源；目录/文件校验；`/` 路径穿越防护；MIME 类型、Range、HEAD |
 | `internal/server` | API + WebUI 组合路由；`/api` 不被 SPA fallback 吞掉（含编码斜杠、点段等无法被 chi 直接匹配的原始路径仍返回 JSON 404）；磁盘 WebUI 与无 WebUI 模式；请求日志（JSON、request id、状态码）；请求中间件；WebUI 配置错误向启动方传播；core 下载/取消通过 server 组合的流程 |
-| `internal/storage` | 数据目录自动创建与 `tunflow.db` 生成；迁移执行、重复迁移幂等；`schema_migrations` 记录与 UTC 时间；`settings` 读写与跨重开持久化；拒绝更新版本的数据库；空路径/目录路径等非法输入；关闭后操作报错；v1→v2 迁移与数据保留；core 任务/工件 CRUD 与历史上限、`MarkInterruptedTasks`；暂存/原子提交/不覆盖有效工件/孤儿清理/恢复；空间检查与 ENOSPC 注入；路径与符号链接防护；并发访问；工件保留上限（16） |
-| `cmd/tunflow` | `-listen` / `-web-dir` / `-data-dir` 与环境变量默认值及命令行覆盖优先级；健康接口与默认版本号；磁盘 WebUI 与 SPA fallback；API 404；SQLite 落盘；JSON 结构化日志；取消 context 后的优雅关闭；非法参数与 `-h`；`envOrDefault` 行为；下载管理器启动恢复与关闭接线。测试同时兼容默认构建与 `-tags embedweb` 构建 |
-| `web` | `npm.cmd test`（`web/tests`，32 项）：版本查询、下载/工件 API 客户端的严格校验与错误分类、下载任务轮询控制器（仅活动任务轮询、页面隐藏暂停、无重叠请求、旧响应不覆盖新状态、取消等待终态、重试、409 刷新） |
-| `tests/integration` | 8 个顶层集成测试（含 47 个子测试）：真实 resolver + HTTPDownloader + CoreStore + DownloadManager + api/server 的完整下载链路、重启恢复、复用的忙/取消/失败重试、取消与提交边界竞态、v1 数据库升级、HTTP 写保护与契约；详见 [tests/integration/README.md](integration/README.md) |
+| `internal/storage` | 数据目录自动创建与 `tunflow.db` 生成；迁移执行、重复迁移幂等；`schema_migrations` 记录与 UTC 时间；`settings` 读写与跨重开持久化；拒绝更新版本的数据库；空路径/目录路径等非法输入；关闭后操作报错；v1→v2 迁移与数据保留；core 任务/工件 CRUD 与历史上限、`MarkInterruptedTasks`；暂存/原子提交/不覆盖有效工件/孤儿清理/恢复（严格归属规则）；空间检查与 ENOSPC 注入；路径与符号链接防护；并发访问；工件保留上限（16）；跨进程数据目录锁 |
+| `cmd/tunflow` | `-listen` / `-web-dir` / `-data-dir` 与环境变量默认值及命令行覆盖优先级；健康接口与默认版本号；磁盘 WebUI 与 SPA fallback；API 404；SQLite 落盘；JSON 结构化日志；取消 context 后的优雅关闭；非法参数与 `-h`；`envOrDefault` 行为；数据目录互斥与启动失败释放；真实下载过程中重复启动被拒绝且原下载成功/摘要正确；强制终止后新实例接管、恢复中断任务并重试成功；下载管理器启动恢复与关闭接线。测试同时兼容默认构建与 `-tags embedweb` 构建 |
+| `web` | `npm.cmd test`（`web/tests`，41 项）：版本查询、下载/工件 API 客户端的严格校验与错误分类、下载任务轮询控制器（仅活动任务轮询、页面隐藏暂停、无重叠请求、旧响应不覆盖新状态、取消等待终态、取消失败/非终态列表重新同步、终态停止轮询、重试、409 刷新） |
+| `tests/integration` | 10 个顶层集成测试（含 47 个子测试）：真实 resolver + HTTPDownloader + CoreStore + DownloadManager + api/server 的完整下载链路、重启恢复、复用的忙/取消/失败重试、取消与提交边界竞态、真实 SQLite 写竞争下取消恢复、清理归属范围、v1 数据库升级、HTTP 写保护与契约；详见 [tests/integration/README.md](integration/README.md) |
 
 验证命令（在仓库根目录执行，使用项目指定的 Go 工具链）：
 
@@ -137,10 +137,10 @@ go test -tags embedweb ./...
 | 层 | 位置 | 关注点 | 当前状态 |
 | --- | --- | --- | --- |
 | core（发布解析器） | `internal/core/release_test.go`、`internal/core/resolver_test.go` | 最新/指定版本解析、amd64 compatible 优先与 v1 回退、arm64、可信元数据与资产 URL 校验、重定向/超时/限流、Token 不泄漏 | 已存在，`go test ./...` 通过 |
-| core（下载器/管理器） | `internal/core/downloader.go`、`manager.go` 及 `downloader_test.go`（31 项）、`manager_test.go`（15 项，含 `TestDownloadManagerListSnapshotDoesNotSplitCompletion`） | 状态机 resolving/downloading/verifying、进度与 `bytesTotal=null`、复用、409 busy、取消等待与幂等、请求结束不取消、重启 `interrupted`、错误码映射、gzip/大小/摘要/磁盘不足、路径安全、`List` 快照一致性 | 已集成，`go test ./...` 通过；问题 1（`List` 瞬时快照）已修复并回归通过；`-race` 本地未执行（无 C 编译器），CI 已配置 |
-| storage | `internal/storage/core_store.go`、`core_tasks.go`、`core_artifacts.go` 及 `core_*_test.go`、`storage_test.go` | v1 数据保留、任务/工件 CRUD 与上限、`MarkInterruptedTasks`、`Recover`、暂存/原子提交/孤儿清理、路径与符号链接校验、权限、空间检查 | 已集成，`go test ./...` 通过；`-race` 本地未执行，CI 已配置 |
-| api/server | `internal/api/downloads.go`、`downloads_test.go`、`internal/server/downloads_test.go` 等 | 下载/工件 HTTP 契约、状态码与 `Location`、400/403/404/409/500、Origin/Content-Type/Host/Vite 源写保护、严格 JSON、请求结束不取消、响应不含 URL/Token/路径 | 已集成，`go test ./...` 通过 |
-| integration | `tests/integration`（`//go:build integration`） | manager + storage + downloader + API 与本地 `httptest` 源的完整下载、重启恢复、迁移保留、复用/忙/取消/竞态、v1 升级、HTTP 写保护 | 已补充 7 个 Go 文件、8 个顶层测试（47 个子测试），`go test -tags integration ./tests/integration/...` 通过；默认 `go test ./...` 不编译/执行；CI 已配置普通集成测试与 `-race -tags integration`（CI 已在本 PR 的 Actions 通过；本地 `-race` 未执行） |
+| core（下载器/管理器） | `internal/core/downloader.go`、`manager.go` 及 `downloader_test.go`（31 项）、`manager_test.go`（22 项，含 `List` 快照、取消/失败/成功终态写失败恢复、后台持续重试与关机落盘） | 状态机 resolving/downloading/verifying、进度与 `bytesTotal=null`、复用、409 busy、取消等待与幂等、请求结束不取消、重启 `interrupted`、错误码映射、gzip/大小/摘要/磁盘不足、路径安全、`List` 快照一致性、终态持久化错误路径 | 已集成，`go test ./...` 通过；问题 1 与 PR #3 P1-2 已修复并回归；`-race` 本地未执行（无 C 编译器），CI 已配置 |
+| storage | `internal/storage/core_store.go`、`core_tasks.go`、`core_artifacts.go`、`datadir_lock*.go` 及 `core_*_test.go`、`storage_test.go` | v1 数据保留、任务/工件 CRUD 与上限、`MarkInterruptedTasks`、`Recover` 严格归属清理、暂存/原子提交/孤儿清理、路径与符号链接校验、权限、空间检查、跨进程数据目录锁 | 已集成，`go test ./...` 通过；PR #3 P1-1/P1-3 已修复并回归；`-race` 本地未执行，CI 已配置 |
+| api/server | `internal/api/downloads.go`、`downloads_test.go`、`internal/server/downloads_test.go` 等 | 下载/工件 HTTP 契约、状态码与 `Location`、400/403/404/409/500、取消响应必须为终态、Origin/Content-Type/Host/Vite 源写保护、严格 JSON、请求结束不取消、响应不含 URL/Token/路径 | 已集成，`go test ./...` 通过 |
+| integration | `tests/integration`（`//go:build integration`） | manager + storage + downloader + API 与本地 `httptest` 源的完整下载、重启恢复、迁移保留、复用/忙/取消/竞态、v1 升级、HTTP 写保护、真实 SQLite 写竞争、清理归属范围 | 已补充 9 个 Go 文件、10 个顶层测试（含 47 个子测试），`go test -tags integration ./tests/integration/...` 通过；默认 `go test ./...` 不编译/执行；CI 已配置普通集成测试与 `-race -tags integration`（本地 `-race` 未执行） |
 
 > 集成后说明（2026-12-17）：共享工作区仍处于未提交状态（`git log -1` 为 `00eeaab`，M1.1-B 改动未提交）。D 第二轮已按实际文件复核并执行；逐项通过/证据见验收清单，发现的问题与未执行项见复查清单“问题”与验收清单 §7。
 
@@ -178,7 +178,8 @@ CI Go job 现执行 `go test ./...`、`go test -tags integration ./tests/integra
 - [x] `List` 瞬时快照问题已修复并回归——`internal/core/manager.go` 持锁读取存储；`TestDownloadManagerListSnapshotDoesNotSplitCompletion` 第三轮专项通过
 - [x] storage 迁移/恢复/暂存/路径安全测试通过——`go test ./...` 通过；v1→当前迁移另由集成测试覆盖
 - [x] api/server 契约与写保护测试通过——`go test ./...` 通过
-- [x] `tests/integration` 跨包测试由 D 补充并通过（显式 `-tags integration`）——8 个顶层测试/47 个子测试通过
+- [x] `tests/integration` 跨包测试由 D 补充并通过（显式 `-tags integration`）——10 个顶层测试/47 个子测试通过
+- [x] PR #3 审查三项 P1 修复并有回归：数据目录跨进程互斥（storage/cmd）、取消终态写入失败与真实 SQLite 写竞争（core/api/integration）、清理文件归属范围（storage/integration）；前端取消终态校验与重新同步（41 项测试）；逐项证据见 [PR #3 审查整改记录](M1.1-B-PR3-review-fixes.md)
 - [ ] 真实环境联调按 [M1.1-B 验收清单](M1.1-B-acceptance.md) 第 3 节记录；网络受限项明确标为未验证——宿主 Windows 真实下载联调已通过（D 复跑核心步骤 + Spike 003）；**OpenWrt 未执行**（原因见验收清单 §3.4），此项保持未勾选
 - [x] 性能数据只在真实环境按口径记录并注明环境，不写成结论性承诺——宿主 Windows 单次记录见 Spike 003 §3.4 与验收清单 §4；OpenWrt/ARM64 未记录
 
@@ -197,4 +198,4 @@ CI Go job 现执行 `go test ./...`、`go test -tags integration ./tests/integra
 - `-tags embedweb` 构建依赖 `web/dist`（该目录不入库）。已在本地用真实 `web/dist` 验证 `go build -tags embedweb`、`-tags embedweb` 下的 `go test`/`go vet`、嵌入二进制的 `/`、`/assets/*`、SPA 深链、API 404 与 `-web-dir` 覆盖，并用隔离副本验证了不同嵌入资源内容下的行为；CI 需先构建前端 artifact 才能重复该构建。未在 OpenWrt 目标设备上验证嵌入二进制。
 - 单实例多进程同时迁移同一 SQLite 文件不做支持承诺（架构假设由 procd 管理单实例）；并发迁移的幂等逻辑已实现，但未做多进程压力测试。
 - SSE/WebSocket、认证、业务端点与真实内核更新均尚未实现，暂无可执行的集成测试。
-- M1.1-B（下载/校验/工件）离线测试已在 2026-12-17 第二/三轮通过；问题 1（`List` 瞬时快照）已修复并有回归测试；宿主 Windows 真实下载联调通过（D 复跑核心步骤与 [Spike 003](../docs/spikes/003-core-download-smoke.md)）。**OpenWrt 真实设备未执行**（无 Go 工具链、下载带宽受限，详见 Spike 003 §5），ARM64 真实运行未执行；本地 `-race` 因无 C 编译器未执行；CI 已配置 integration 与 `-race`（core/storage/api/server 与 integration）步骤，CI 已在本 PR 的 Actions 通过；真实磁盘写满未执行（仅注入测试）；`ListArtifacts` 每次重算 SHA-256 的低风险性能观察见验收清单 §7.2。
+- M1.1-B（下载/校验/工件）离线测试已在 2026-12-17 第二/三/四轮通过；问题 1（`List` 瞬时快照）与 PR #3 的 P1-1/P1-2/P1-3 已修复并有回归测试；宿主 Windows 真实下载联调通过（D 复跑核心步骤与 [Spike 003](../docs/spikes/003-core-download-smoke.md)）。**OpenWrt 真实设备未执行**（无 Go 工具链、下载带宽受限，按约 4.8 KB/s 估算 22.78 MB 需约 79 分钟，超过默认 15 分钟下载时限，详见 Spike 003 §5），ARM64 真实运行未执行；本地 `-race` 因无 C 编译器未执行；CI 已配置 integration 与 `-race`（core/storage/api/server 与 integration）步骤，结果以 PR #3 最新 Actions 为准；真实磁盘写满未执行（仅注入测试）；`ListArtifacts` 每次重算 SHA-256 的低风险性能观察见验收清单 §7.2 与审查整改记录 §5。

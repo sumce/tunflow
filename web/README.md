@@ -121,11 +121,12 @@ web/
 #### 下载与校验
 
 - `ReleaseDetails` 的发布成功区域提供“下载”按钮，仅在用户点击后调用 `POST /api/v1/core/downloads`。请求体只包含页面显示的 `arch` 与确切稳定版 `version`，不传 URL、路径、文件名或摘要；请求使用同源相对路径、`Accept: application/json`、`Content-Type: application/json` 与 `cache: "no-store"`。
-- 客户端严格校验任务、列表和工件响应（状态枚举、`bytesTotal`/`errorCode` 可为 `null`、时间字符串、数组上限、`assetName` 等）；区分网络错误、超时（读取 15 秒，创建/取消 30 秒）、非法 JSON、非法响应和 Controller 错误码。界面只显示本地化文案，不展示上游 `message`。
+- 客户端严格校验任务、列表和工件响应（状态枚举、`bytesTotal`/`errorCode` 可为 `null`、时间字符串、数组上限、`assetName` 等）；取消接口的 200 响应必须同时是终态（`succeeded`/`failed`/`canceled`）且任务 id 一致，否则按 `invalid_response` 拒绝，不会用仍处活动状态的任务冒充取消成功。区分网络错误、超时（读取 15 秒，创建/取消 30 秒）、非法 JSON、非法响应和 Controller 错误码。界面只显示本地化文案，不展示上游 `message`。
 - 进入 `/cores` 时并行请求 `GET /api/v1/core/downloads` 与 `GET /api/v1/core/artifacts` 恢复任务和工件，不会自动发起下载；页面不可见时不发起请求。
 - 仅当存在活动任务（`resolving`/`downloading`/`verifying`）且页面可见时，约每 1 秒轮询 `GET /api/v1/core/downloads/{id}`；前一次请求完成后才发下一次，任务进入终态立即停止。页面隐藏时暂停，重新可见时立即刷新任务与工件；离开页面时中止所有请求。递增序号与 `AbortController` 防止旧响应覆盖新状态；轮询失败只提示错误并保留最后一次已知进度。
 - 任务区独立于版本查询区域，切换架构、查询方式或重置版本查询不会丢失当前活动任务的展示。
-- “取消”按钮调用 `POST /api/v1/core/downloads/{id}/cancel`（不带请求体，但仍发送 `Content-Type: application/json`），等待 Controller 返回终态后更新界面，期间防止重复提交；已成功任务保持 `succeeded`。失败或已取消的任务提供“重试”，以同一 `version`/`arch` 重新 POST。
+- “取消”按钮调用 `POST /api/v1/core/downloads/{id}/cancel`（不带请求体，但仍发送 `Content-Type: application/json`）；取消请求进行期间暂停任务轮询并防止重复提交。Controller 返回终态后按终态更新界面（`canceled` 显示已取消、`failed` 显示失败原因、`succeeded` 保留并刷新已验证工件），随后停止轮询。若取消失败（HTTP 错误、网络错误、超时、非法响应）或 200 响应仍为活动状态（客户端按 `invalid_response` 拒绝），界面显示本地化错误并立即重新请求 `GET /api/v1/core/downloads`，以服务端 active/recent 覆盖本地任务状态：列表仍返回活动任务则恢复轮询，任务已进入终态则停止轮询并展示最终状态；若重新同步也失败，则保留错误与最后一次已知状态（不乐观显示已取消或已成功），且不恢复对可能已停止任务的轮询，等待手动刷新或页面重新可见时再同步。失败或已取消的任务提供“重试”，以同一 `version`/`arch` 重新 POST。
+- 任务列表、单任务轮询与取消响应返回的终态都会立即收敛本地状态并停止轮询；任务进入终态后，取消期间暂停的轮询不会恢复。
 - 遇到 `409 download_busy` 时显示本地化提示并刷新任务列表，以展示当前活动任务。
 - 任务成功后显示“已下载并校验”；工件清单显示版本、平台（os/arch）、大小、SHA-256（可复制）与下载时间。工件来自 Controller 的 artifacts 接口，文件缺失或校验不匹配的工件不会被接口返回。
 - 失败任务的 `errorCode`（含 `interrupted`、`checksum_mismatch`、`disk_full` 等）映射为中英文文案，未知码使用兜底文案，不直接显示原始代码。进度按 `bytesDownloaded`/`bytesTotal` 格式化展示；`bytesTotal` 为 `null` 时显示不确定进度与已下载字节，不伪造百分比。`aria-live` 区域只播报任务阶段变化。
@@ -189,12 +190,25 @@ go build -tags embedweb -o bin/tunflow ./cmd/tunflow
 | 真实 Controller + 浏览器联调 | **未执行**：本轮仅完成离线单测、静态检查与构建；下载/取消/重试的真实网络链路与页面交互需在集成阶段连接真实 Controller 验证 |
 | OpenWrt 设备实测 | **未执行** |
 
+### 取消与异常同步整改（2026-12-17）
+
+本轮针对后端“取消 200 必须为终态、异常时返回 `500 internal_error`”的契约调整前端校验与状态同步，实际执行并通过：
+
+| 命令 / 检查 | 结果 |
+| --- | --- |
+| `npm.cmd test` | 通过：3 个测试文件共 41 项测试全部通过（原有 32 项 + 新增 9 项：取消非终态 200 拒绝、终态接受与错误映射 2 项；控制器取消失败后同步仍活动/同步得终态/非终态响应/同步失败/终态 `failed`/旧轮询不复活/迟到轮询不重启轮询 7 项） |
+| `npm.cmd run lint` | 通过：61 个文件，0 errors / 0 warnings（oxlint，116 条规则） |
+| `npm.cmd run typecheck` | 通过：`tsc -b` 无错误 |
+| `npm.cmd run build` | 通过：退出码 0；主包约 516.32 kB（gzip 160.32 kB）、Topology 懒加载块约 255.54 kB（gzip 87.24 kB）、CSS 约 60.13 kB（gzip 10.95 kB）；Vite 输出主包超过 500 kB 的体积提示 |
+| 真实 Controller + 浏览器联调 | **未执行**：本轮仅完成离线单测、静态检查与构建 |
+| OpenWrt 设备实测 | **未执行** |
+
 ## 已知事项与后续
 
 - 认证、CSRF 与 LAN 暴露防护由 Controller/反向代理负责（见 `docs/architecture.md` 安全模型）；WebUI 当前不包含登录态。
 - 内核管理已支持查询发布版本、按需下载并校验压缩包、查看本地工件；**安装、激活、切换与回滚尚未开放**。下载进度由 Controller 保存在内存中，刷新页面可恢复当前活动任务；Controller 重启后未完成任务会按接口标记为失败并可在页面重试，已校验工件仍由 artifacts 接口返回。
 - 下载任务界面依赖 M1.1-B 新增的 Controller 接口；旧版 Controller 返回 `404 not_found` 时会显示“当前 Controller 尚未提供内核下载接口”。
-- 下载任务创建/取消请求的客户端超时为 30 秒，读取任务与工件为 15 秒；取消请求超时后界面提示错误并以服务端后续状态为准（任务可能已在 Controller 中完成）。
+- 下载任务创建/取消请求的客户端超时为 30 秒，读取任务与工件为 15 秒；取消请求超时或失败后界面提示错误并重新读取任务列表，以服务端状态为准（任务可能已在 Controller 中完成）。
 - 真实拓扑数据、监控指标与 ECharts 图表将在 M2/M4 阶段接入；当前路由与模块入口已预留。
 - 主题/语言偏好仅保存在当前浏览器 `localStorage`，不会同步到 Controller（M0 范围）。
 - 依赖版本以 `web/package-lock.json` 为准；升级主版本（尤其是 TypeScript、Vite、Tailwind、React Flow）时请重新执行 `npm.cmd run lint`、`npm.cmd run typecheck`、`npm.cmd run build` 并回归交互巡检。

@@ -1,6 +1,6 @@
 # M1.1-B 跨包集成测试（tests/integration）
 
-> 状态：第二轮已补充并执行，**离线集成测试全部通过**（2026-12-17；`go test -tags integration -count=1 ./tests/integration/...`）。
+> 状态：第二轮已补充并执行，PR #3 审查整改后新增真实 SQLite 写竞争与清理归属范围测试，**离线集成测试全部通过**（2026-12-17；`go test -tags integration -count=1 ./tests/integration/...`）。
 > 更新日期：2026-12-17
 > 负责人：D 测试负责人
 > 关联：[测试指南](../README.md)、[M1.1-B 验收清单](../M1.1-B-acceptance.md)、[独立复查清单](../M1.1-B-review-checklist.md)、[Spike 003](../../docs/spikes/003-core-download-smoke.md)
@@ -20,8 +20,10 @@
 | `m11b_upgrade_test.go` | `TestCoreDatabaseV1UpgradeKeepsSettings` | 直接构造 v1 数据库（`schema_migrations` v1 + settings 行），升级后 v1 设置值与时间戳保留、新表可用、重复打开幂等 |
 | `m11b_http_test.go` | `TestCoreDownloadHTTPGuards`、`TestCoreDownloadHTTPBodyValidation`、`TestCoreDownloadHTTPMethodsNotFoundAndEmptyLists` | 真实组合 handler 的写保护（回环 Host/RemoteAddr、同源/本机 Vite 源、跨站/null Origin、Sec-Fetch-Site、非 JSON Content-Type、无通配 CORS）、严格 JSON（未知/重复/尾随/超大/类型/路径穿越）、405+Allow、404 `download_not_found`、空列表形状、取消端点写保护 |
 | `m11b_race_test.go` | `TestCancelAtCommitBoundary` | 通过包装真实 CoreStore 的 `CommitArtifact` 注入取消：提交前取消→`canceled` 且无工件；提交完成后取消→保持 `succeeded` 且工件有效 |
+| `m11b_terminal_persist_test.go` | `TestCancelWithRealSQLiteWriteContention` | 第二个 SQLite 连接执行 `BEGIN IMMEDIATE` 持写锁期间经 HTTP 取消：取消接口不得以 200 返回旧活动记录（预期 500 `internal_error`）；锁未释放时详情/列表一致显示 canceled；释放锁后重复取消恢复为 200 canceled、SQLite 记录一致，再次取消幂等 |
+| `m11b_cleanup_scope_test.go` | `TestRecoverLeavesUnownedFilesAlone` | 真实 `CoreStore.Recover` 连续两次：只清理本模块生成格式暂存文件与符合严格布局/资产名/完整 gzip 的未登记孤儿；`notes.txt`、备份、`hashes.json`、`unrelated.zip`、非 gzip 资产名文件逐字节保留 |
 
-测试函数共 8 个顶层 `Test`，另有 47 个子测试（`TestCoreDownloadHTTPGuards` 21 + `TestCoreDownloadHTTPBodyValidation` 20 + `TestCoreDownloadHTTPMethodsNotFoundAndEmptyLists` 4 + `TestCancelAtCommitBoundary` 2）。
+测试函数共 10 个顶层 `Test`，另有 47 个子测试（`TestCoreDownloadHTTPGuards` 21 + `TestCoreDownloadHTTPBodyValidation` 20 + `TestCoreDownloadHTTPMethodsNotFoundAndEmptyLists` 4 + `TestCancelAtCommitBoundary` 2）。
 
 ## 2. 运行命令与结果
 
@@ -39,7 +41,7 @@ go vet -tags integration ./tests/integration/...
 go test -race -tags integration ./tests/integration/...
 ```
 
-本轮实际结果：`go test -tags integration -count=1 ./tests/integration/...` 输出 `ok github.com/sumce/tunflow/tests/integration`（约 1.6 s）；`go vet -tags integration ./tests/integration/...` 无输出。`-race` 因本机无 C 编译器未执行，不能声称竞态检查通过；CI 的 `go test -race` 目前覆盖 `internal/core`、`internal/storage`、`internal/api`、`internal/server`（不含本目录，若后续要纳入需单独评估 CI 时间与标签）。
+本轮实际结果：`go test -tags integration -count=1 ./tests/integration/...` 输出 `ok github.com/sumce/tunflow/tests/integration`（约 3 s）；`go vet -tags integration ./tests/integration/...` 无输出。`-race` 因本机无 C 编译器未执行，不能声称本地竞态检查通过；CI Go job 已配置 `go test -tags integration ./tests/integration/...` 与 `CGO_ENABLED=1 go test -race -tags integration ./tests/integration/...`，结果以 PR #3 最新 Actions 为准。
 
 ## 3. 约定与限制
 
@@ -48,4 +50,4 @@ go test -race -tags integration ./tests/integration/...
 - **真实依赖**：除上游 HTTP 边界与可控 Downloader（仅控制流测试使用）外，使用生产实现（真实 resolver、HTTPDownloader、CoreStore、DownloadManager、api/server handler）；不以 stub 冒充被测逻辑。
 - **隔离**：所有数据写入 `t.TempDir()`，不写入仓库内 `data/`；测试结束时先关闭 HTTP server，再 Shutdown manager、关闭 store。
 - **凭据与隐私**：只使用明显的哨兵占位值；测试断言签名 URL、下载 URL、数据目录路径不出现在 API 响应与控制器日志中。
-- **未覆盖/限制**：本目录不测试真实 GitHub 网络、浏览器交互、TUN/Engine/OpenWrt；真实主机联调与 OpenWrt 未执行项见验收清单第 3 节与 Spike 003。未在本目录做 `-race` 运行。
+- **未覆盖/限制**：本目录不测试真实 GitHub 网络、浏览器交互、TUN/Engine/OpenWrt；真实主机联调与 OpenWrt 未执行项见验收清单第 3 节与 Spike 003。本地 Windows 未做 `-race` 运行（由 CI Linux 执行）；真实磁盘写满仍未执行（使用空间探测失败注入与代码审查）。

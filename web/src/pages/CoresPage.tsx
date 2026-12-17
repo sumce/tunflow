@@ -2,6 +2,7 @@ import { Cpu, LoaderCircle, Search } from 'lucide-react'
 import { useState } from 'react'
 import { DownloadTasks } from '../components/cores/DownloadTasks'
 import { ReleaseDetails } from '../components/cores/ReleaseDetails'
+import { RuntimePreparePanel } from '../components/cores/RuntimePreparePanel'
 import { Button } from '../components/ui/Button'
 import { IconTile } from '../components/ui/IconTile'
 import { PageHeader } from '../components/ui/PageHeader'
@@ -184,6 +185,8 @@ export function CoresPage() {
           }}
         />
       </Panel>
+
+      <RuntimePreparePanel />
 
       <DownloadTasks downloads={downloads} />
     </div>

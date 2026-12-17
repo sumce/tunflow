@@ -498,3 +498,264 @@ test('deactivate aborts in-flight polling and stops further requests', async (t)
   resolvePoll(downloading)
   await flush()
 })
+
+test('a failed cancel resyncs the task list and keeps polling a still-active task', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const downloading = baseTask({ id: 'task-1' })
+  const { transport, calls } = createTransport({
+    list: () => ({ active: downloading, recent: [] }),
+    get: () => downloading,
+    cancel: async () => {
+      throw new CoreDownloadError('internal_error')
+    },
+  })
+  const controller = new CoreDownloadsController(transport, { pollIntervalMs: 1000 })
+  controller.setVisible(true)
+  await controller.activate()
+  await flush()
+  assert.equal(calls.list, 1)
+
+  await controller.cancel('task-1')
+  await flush()
+  const snapshot = controller.getSnapshot()
+  assert.equal(snapshot.cancelingId, null)
+  assert.equal(snapshot.actionError, 'internal_error')
+  assert.equal(snapshot.active.id, 'task-1')
+  assert.equal(snapshot.active.state, 'downloading')
+  assert.equal(calls.list, 2)
+  assert.equal(calls.cancel.length, 1)
+  assert.equal(calls.get.length, 0)
+
+  t.mock.timers.tick(1000)
+  await flush()
+  assert.equal(calls.get.length, 1)
+  assert.equal(controller.getSnapshot().active.id, 'task-1')
+  controller.deactivate()
+})
+
+test('a failed cancel followed by a terminal list stops polling and shows the final state', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const downloading = baseTask({ id: 'task-1' })
+  const canceled = baseTask({ id: 'task-1', state: 'canceled' })
+  const { transport, calls } = createTransport({
+    list: (_signal, count) =>
+      count === 1 ? { active: downloading, recent: [] } : { active: null, recent: [canceled] },
+    get: () => downloading,
+    cancel: async () => {
+      throw new CoreDownloadError('internal_error')
+    },
+  })
+  const controller = new CoreDownloadsController(transport, { pollIntervalMs: 1000 })
+  controller.setVisible(true)
+  await controller.activate()
+  await flush()
+
+  await controller.cancel('task-1')
+  await flush()
+  const snapshot = controller.getSnapshot()
+  assert.equal(snapshot.cancelingId, null)
+  assert.equal(snapshot.actionError, 'internal_error')
+  assert.equal(snapshot.active, null)
+  assert.equal(snapshot.recent[0].state, 'canceled')
+  assert.equal(calls.list, 2)
+
+  t.mock.timers.tick(10_000)
+  await flush()
+  assert.equal(calls.get.length, 0)
+  controller.deactivate()
+})
+
+test('a non-terminal cancel response is rejected, resynced and reported', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const downloading = baseTask({ id: 'task-1' })
+  const { transport, calls } = createTransport({
+    list: () => ({ active: downloading, recent: [] }),
+    get: () => downloading,
+    // Simulates an inconsistent 200 that still carries the active task.
+    cancel: () => downloading,
+  })
+  const controller = new CoreDownloadsController(transport, { pollIntervalMs: 1000 })
+  controller.setVisible(true)
+  await controller.activate()
+  await flush()
+
+  await controller.cancel('task-1')
+  await flush()
+  const snapshot = controller.getSnapshot()
+  assert.equal(snapshot.cancelingId, null)
+  assert.equal(snapshot.actionError, 'invalid_response')
+  // The illegal response is not applied; the server list stays authoritative.
+  assert.equal(snapshot.active.id, 'task-1')
+  assert.equal(snapshot.active.state, 'downloading')
+  assert.equal(calls.list, 2)
+  assert.equal(calls.cancel.length, 1)
+
+  t.mock.timers.tick(1000)
+  await flush()
+  assert.equal(calls.get.length, 1)
+  controller.deactivate()
+})
+
+test('a failed resync after a failed cancel keeps the error and stops polling', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const downloading = baseTask({ id: 'task-1' })
+  const { transport, calls } = createTransport({
+    list: (_signal, count) => {
+      if (count === 1) return { active: downloading, recent: [] }
+      throw new CoreDownloadError('network')
+    },
+    get: () => downloading,
+    cancel: async () => {
+      throw new CoreDownloadError('internal_error')
+    },
+  })
+  const controller = new CoreDownloadsController(transport, { pollIntervalMs: 1000 })
+  controller.setVisible(true)
+  await controller.activate()
+  await flush()
+
+  await controller.cancel('task-1')
+  await flush()
+  const snapshot = controller.getSnapshot()
+  assert.equal(snapshot.cancelingId, null)
+  assert.equal(snapshot.actionError, 'internal_error')
+  assert.equal(snapshot.listError, 'network')
+  // No optimistic terminal state: the last known progress is kept as-is.
+  assert.equal(snapshot.active.id, 'task-1')
+  assert.equal(snapshot.active.state, 'downloading')
+  assert.equal(snapshot.recent.length, 0)
+  assert.equal(calls.list, 2)
+
+  t.mock.timers.tick(10_000)
+  await flush()
+  assert.equal(calls.get.length, 0)
+  controller.deactivate()
+})
+
+test('cancel applies a failed terminal task and stops polling', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const downloading = baseTask({ id: 'task-1' })
+  const failed = baseTask({ id: 'task-1', state: 'failed', errorCode: 'internal_error' })
+  const { transport, calls } = createTransport({
+    list: () => ({ active: downloading, recent: [] }),
+    get: () => downloading,
+    cancel: () => failed,
+  })
+  const controller = new CoreDownloadsController(transport, { pollIntervalMs: 1000 })
+  controller.setVisible(true)
+  await controller.activate()
+  await flush()
+
+  await controller.cancel('task-1')
+  await flush()
+  const snapshot = controller.getSnapshot()
+  assert.equal(snapshot.actionError, null)
+  assert.equal(snapshot.active, null)
+  assert.equal(snapshot.recent[0].state, 'failed')
+  assert.equal(snapshot.recent[0].errorCode, 'internal_error')
+  assert.equal(calls.list, 1)
+
+  t.mock.timers.tick(5000)
+  await flush()
+  assert.equal(calls.get.length, 0)
+  controller.deactivate()
+})
+
+test('a stale poll cannot resurrect a task after a failed cancel resync', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const downloading = baseTask({ id: 'task-1' })
+  const canceled = baseTask({ id: 'task-1', state: 'canceled' })
+  let resolvePoll
+  const { transport, calls } = createTransport({
+    list: (_signal, count) =>
+      count === 1 ? { active: downloading, recent: [] } : { active: null, recent: [canceled] },
+    get: () =>
+      new Promise((resolve) => {
+        resolvePoll = resolve
+      }),
+    cancel: async () => {
+      throw new CoreDownloadError('internal_error')
+    },
+  })
+  const controller = new CoreDownloadsController(transport, { pollIntervalMs: 1000 })
+  controller.setVisible(true)
+  await controller.activate()
+  await flush()
+
+  t.mock.timers.tick(1000)
+  await flush()
+  assert.equal(calls.get.length, 1)
+
+  await controller.cancel('task-1')
+  await flush()
+  assert.equal(controller.getSnapshot().active, null)
+  assert.equal(controller.getSnapshot().recent[0].state, 'canceled')
+  assert.equal(calls.list, 2)
+
+  // The poll was in flight before the resync; its late answer must not win.
+  resolvePoll(downloading)
+  await flush()
+  const snapshot = controller.getSnapshot()
+  assert.equal(snapshot.active, null)
+  assert.equal(snapshot.recent[0].state, 'canceled')
+
+  t.mock.timers.tick(5000)
+  await flush()
+  assert.equal(calls.get.length, 1)
+  controller.deactivate()
+})
+
+test('a late poll cannot restart polling after a failed cancel resync, and refresh recovers', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const downloading = baseTask({ id: 'task-1' })
+  let resolvePoll
+  const { transport, calls } = createTransport({
+    list: (_signal, count) => {
+      if (count === 2) throw new CoreDownloadError('network')
+      return { active: downloading, recent: [] }
+    },
+    get: () =>
+      new Promise((resolve) => {
+        resolvePoll = resolve
+      }),
+    cancel: async () => {
+      throw new CoreDownloadError('internal_error')
+    },
+  })
+  const controller = new CoreDownloadsController(transport, { pollIntervalMs: 1000 })
+  controller.setVisible(true)
+  await controller.activate()
+  await flush()
+
+  t.mock.timers.tick(1000)
+  await flush()
+  assert.equal(calls.get.length, 1)
+
+  await controller.cancel('task-1')
+  await flush()
+  const snapshot = controller.getSnapshot()
+  assert.equal(snapshot.actionError, 'internal_error')
+  assert.equal(snapshot.listError, 'network')
+  assert.equal(snapshot.active.state, 'downloading')
+  assert.equal(calls.list, 2)
+
+  // The poll was started before the cancellation; its late finally block must
+  // not restart polling for a task that may already have stopped.
+  resolvePoll(downloading)
+  await flush()
+  t.mock.timers.tick(10_000)
+  await flush()
+  assert.equal(calls.get.length, 1)
+  assert.equal(controller.getSnapshot().active.state, 'downloading')
+
+  // A later authoritative list response resumes tracking.
+  await controller.refresh()
+  await flush()
+  assert.equal(calls.list, 3)
+  t.mock.timers.tick(1000)
+  await flush()
+  assert.equal(calls.get.length, 2)
+  resolvePoll(downloading)
+  await flush()
+  controller.deactivate()
+})

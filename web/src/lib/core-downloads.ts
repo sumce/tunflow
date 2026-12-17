@@ -342,7 +342,10 @@ export async function fetchCoreDownload(
   return body
 }
 
-/** Cancels a task. The Controller replies only after the task is terminal. */
+/**
+ * Cancels a task. The Controller replies only after the task is terminal; a
+ * 200 that still carries an active state is rejected as `invalid_response`.
+ */
 export async function cancelCoreDownload(
   id: string,
   signal?: AbortSignal,
@@ -354,7 +357,9 @@ export async function cancelCoreDownload(
     signal,
   )
   if (status !== 200) throw new CoreDownloadError(downloadErrorKind(status, body))
-  if (!isCoreDownloadTask(body) || body.id !== id) {
+  // The Controller replies only after the task reached a terminal state; a
+  // 200 carrying an active task is an inconsistent response, not a success.
+  if (!isCoreDownloadTask(body) || body.id !== id || !isCoreTaskTerminalState(body.state)) {
     throw new CoreDownloadError('invalid_response')
   }
   return body

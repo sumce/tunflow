@@ -9,6 +9,7 @@
 import {
   CoreDownloadError,
   isCoreTaskActiveState,
+  isCoreTaskTerminalState,
   type CoreArch,
   type CoreArtifact,
   type CoreDownloadErrorKind,
@@ -115,6 +116,13 @@ export class CoreDownloadsController {
 
   private pollTimer: ReturnType<typeof setTimeout> | null = null
   private pollInFlight = false
+  /**
+   * True after a failed cancellation whose follow-up task-list resync also
+   * failed (or could not run). The last known active task may already have
+   * stopped, so polling stays paused until the next authoritative list
+   * response or applied task state.
+   */
+  private pollingBlocked = false
 
   constructor(transport: CoreDownloadsTransport, options: CoreDownloadsControllerOptions = {}) {
     this.transport = transport
@@ -222,6 +230,14 @@ export class CoreDownloadsController {
     try {
       const task = await this.transport.cancel(id, controller.signal)
       if (!this.activated || controller.signal.aborted || generation !== this.cancelGeneration) return
+      if (task.id !== id || !isCoreTaskTerminalState(task.state)) {
+        // A 200 that still carries an active task (or a different task) is an
+        // inconsistent response. Never treat it as a successful cancellation;
+        // drop it and let the server's task list state win.
+        this.update({ cancelingId: null, actionError: 'invalid_response' })
+        await this.resyncAfterCancel()
+        return
+      }
       this.applyTask(task)
       this.update({ cancelingId: null, actionError: null })
       if (task.state === 'succeeded') void this.loadArtifacts()
@@ -229,10 +245,25 @@ export class CoreDownloadsController {
     } catch (error) {
       if (!this.activated || controller.signal.aborted || generation !== this.cancelGeneration) return
       this.update({ cancelingId: null, actionError: errorKind(error) })
-      this.syncPolling()
+      // The cancellation outcome is unknown: the task may have reached a
+      // terminal state in the meantime, or it may still be running. Replace
+      // local state with the Controller's authoritative task list.
+      await this.resyncAfterCancel()
     } finally {
       if (this.cancelAbort === controller) this.cancelAbort = null
     }
+  }
+
+  /**
+   * Replaces local task state with the Controller task list after a
+   * cancellation could not be confirmed. A successful list response resumes
+   * polling only when the server still reports an active task. If the resync
+   * itself fails, polling stays paused so a task that may have already
+   * stopped is not queried forever; the next manual or visibility refresh
+   * can recover.
+   */
+  private async resyncAfterCancel(): Promise<void> {
+    await this.loadList({ stopPollingOnFailure: true })
   }
 
   private update(patch: Partial<CoreDownloadsSnapshot>): void {
@@ -254,6 +285,7 @@ export class CoreDownloadsController {
   }
 
   private applyTask(task: CoreDownloadTask): void {
+    this.pollingBlocked = false
     this.stateVersion += 1
     if (isCoreTaskActiveState(task.state)) {
       this.update({
@@ -272,8 +304,11 @@ export class CoreDownloadsController {
     this.update({ active: keepActive, recent, listError: null, actionError: null })
   }
 
-  private async loadList(): Promise<void> {
-    if (!this.activated || !this.visible) return
+  private async loadList(options: { stopPollingOnFailure?: boolean } = {}): Promise<void> {
+    if (!this.activated || !this.visible) {
+      if (options.stopPollingOnFailure) this.pollingBlocked = true
+      return
+    }
     const generation = ++this.listGeneration
     const version = this.stateVersion
     this.listAbort?.abort()
@@ -287,11 +322,13 @@ export class CoreDownloadsController {
       if (!this.activated || controller.signal.aborted || generation !== this.listGeneration) return
       if (version !== this.stateVersion) {
         // A newer start/cancel/poll result landed while the list was in flight.
+        this.pollingBlocked = false
         this.update({ initialized: true, listLoading: false })
         this.syncPolling()
         return
       }
       this.pollGeneration += 1
+      this.pollingBlocked = false
       this.update({
         initialized: true,
         listLoading: false,
@@ -303,7 +340,11 @@ export class CoreDownloadsController {
     } catch (error) {
       if (!this.activated || controller.signal.aborted || generation !== this.listGeneration) return
       this.update({ initialized: true, listLoading: false, listError: errorKind(error) })
-      this.syncPolling()
+      if (options.stopPollingOnFailure) {
+        this.pollingBlocked = true
+      } else {
+        this.syncPolling()
+      }
     } finally {
       if (this.listAbort === controller) this.listAbort = null
     }
@@ -344,7 +385,8 @@ export class CoreDownloadsController {
 
   private syncPolling(delay = this.pollIntervalMs): void {
     this.stopPollTimer()
-    if (!this.activated || this.pollInFlight || this.snapshot.listLoading) return
+    if (!this.activated || this.pollInFlight || this.snapshot.listLoading || this.pollingBlocked)
+      return
     const active = this.snapshot.active
     if (
       !shouldPollCoreDownloads({

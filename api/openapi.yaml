@@ -311,7 +311,13 @@ paths:
         Requests cancellation and returns the task once it has reached a
         terminal state. Cancellation is idempotent: a task that already
         succeeded keeps its verified archive, and a failed or canceled task is
-        returned unchanged. Same-origin write protection applies.
+        returned unchanged. If the terminal state cannot be confirmed and
+        persisted (for example while SQLite is write-locked), the request
+        returns `500 internal_error` instead of presenting an older active
+        record as a successful cancellation; after the write failure clears,
+        task list/detail and repeated cancellation converge to the terminal
+        state without restarting the Controller. Same-origin write protection
+        applies.
       parameters:
         - name: id
           in: path

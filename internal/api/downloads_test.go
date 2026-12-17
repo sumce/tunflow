@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -560,6 +561,26 @@ func TestCancelCoreDownloadRequiresTrustedWrite(t *testing.T) {
 	}
 }
 
+func TestCancelCoreDownloadRejectsNonTerminalResult(t *testing.T) {
+	// A successful cancellation must only expose a terminal state; an older
+	// active record must never be returned as HTTP 200.
+	stub := &stubCoreDownloads{cancelTask: sampleDownloadTask(), cancelOK: true}
+	h := New(Config{Version: "test", Downloads: stub})
+	rec := doDownloadRequest(t, h, http.MethodPost, "/api/v1/core/downloads/dl_abc123/cancel", "",
+		jsonHeaders(), "")
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500; body = %q", rec.Code, rec.Body.String())
+	}
+	assertJSONContentType(t, rec)
+	got := decodeBody[ErrorResponse](t, rec)
+	if got.Error != "internal_error" || got.Message != "internal server error" {
+		t.Errorf("error = %+v, want internal_error/internal server error", got)
+	}
+	if strings.Contains(rec.Body.String(), "downloading") {
+		t.Errorf("response exposes the non-terminal state: %q", rec.Body.String())
+	}
+}
+
 func TestListCoreArtifacts(t *testing.T) {
 	stub := &stubCoreDownloads{artifacts: []core.Artifact{sampleArtifact()}}
 	h := New(Config{Version: "test", Downloads: stub})
@@ -619,6 +640,13 @@ func TestCoreDownloadErrorMapping(t *testing.T) {
 			wantStatus:  http.StatusNotFound,
 			wantCode:    "download_not_found",
 			wantMessage: "download task was not found",
+		},
+		{
+			name:        "task state unconfirmed",
+			err:         fmt.Errorf("wrapped: %w", core.ErrTaskStateUnconfirmed),
+			wantStatus:  http.StatusInternalServerError,
+			wantCode:    "internal_error",
+			wantMessage: "internal server error",
 		},
 		{
 			name:        "internal error hides details",

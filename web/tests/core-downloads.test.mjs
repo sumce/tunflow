@@ -343,6 +343,54 @@ test('maps Controller error codes strictly and never exposes upstream messages',
   }
 })
 
+test('cancel accepts only terminal task states from a 200 response', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch')
+  for (const state of ['resolving', 'downloading', 'verifying']) {
+    fetch.mock.mockImplementation(async () =>
+      Response.json({ ...task, state, message: 'private upstream detail' }),
+    )
+    await assert.rejects(cancelCoreDownload('task-1'), (failure) => {
+      assert.ok(failure instanceof CoreDownloadError)
+      assert.equal(failure.kind, 'invalid_response')
+      assert.equal(failure.message, 'invalid_response')
+      assert.doesNotMatch(failure.message, /private upstream detail/)
+      return true
+    })
+  }
+  for (const state of ['succeeded', 'failed', 'canceled']) {
+    fetch.mock.mockImplementation(async () => Response.json({ ...task, state }))
+    assert.equal((await cancelCoreDownload('task-1')).state, state)
+  }
+  // A different task id is still rejected even when it is terminal.
+  fetch.mock.mockImplementation(async () =>
+    Response.json({ ...task, id: 'task-2', state: 'canceled' }),
+  )
+  await assert.rejects(cancelCoreDownload('task-1'), { kind: 'invalid_response' })
+})
+
+test('cancel keeps strict error mapping and never exposes upstream messages', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch')
+  const cases = [
+    [403, 'forbidden', 'forbidden'],
+    [404, 'download_not_found', 'download_not_found'],
+    [500, 'internal_error', 'internal_error'],
+    [500, 'not_found', 'invalid_response'],
+    [503, 'internal_error', 'invalid_response'],
+  ]
+  for (const [status, error, expected] of cases) {
+    fetch.mock.mockImplementation(async () =>
+      Response.json({ error, message: 'private upstream detail' }, { status }),
+    )
+    await assert.rejects(cancelCoreDownload('task-1'), (failure) => {
+      assert.ok(failure instanceof CoreDownloadError)
+      assert.equal(failure.kind, expected)
+      assert.equal(failure.message, expected)
+      assert.doesNotMatch(failure.message, /private upstream detail/)
+      return true
+    })
+  }
+})
+
 test('distinguishes invalid JSON, malformed payloads and network failures', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch')
   fetch.mock.mockImplementation(async () => new Response('<html>'))

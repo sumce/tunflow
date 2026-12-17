@@ -173,6 +173,10 @@ var (
 	ErrDownloadBusy = errors.New("core: another core download is active")
 	// ErrDownloadNotFound reports that the requested task ID does not exist.
 	ErrDownloadNotFound = errors.New("core: download task not found")
+	// ErrTaskStateUnconfirmed reports that a terminal task state could not be
+	// persisted/confirmed. Callers must not substitute an older active record
+	// for a successful terminal result.
+	ErrTaskStateUnconfirmed = errors.New("core: download task state could not be confirmed")
 
 	// ErrDownloadFailed reports a failed upstream download (network error,
 	// unexpected URL or HTTP status, redirect rejection, ...).

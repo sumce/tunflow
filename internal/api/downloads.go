@@ -200,6 +200,12 @@ func (h *handler) handleCancelCoreDownload(w http.ResponseWriter, r *http.Reques
 		writeDownloadNotFound(w)
 		return
 	}
+	if !task.State.Terminal() {
+		// A cancellation response must never present an older active record as
+		// a successful terminal result.
+		writeInternalError(w)
+		return
+	}
 	writeJSON(w, http.StatusOK, newCoreDownloadTaskResponse(task))
 }
 
@@ -246,6 +252,8 @@ func (h *handler) writeDownloadError(w http.ResponseWriter, r *http.Request, err
 		})
 	case errors.Is(err, core.ErrDownloadNotFound):
 		writeDownloadNotFound(w)
+	case errors.Is(err, core.ErrTaskStateUnconfirmed):
+		writeInternalError(w)
 	default:
 		writeInternalError(w)
 	}

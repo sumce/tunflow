@@ -85,11 +85,13 @@ type mgrTestStore struct {
 	recovered   bool
 	interrupted int
 
-	saveErr        error
-	getArtifactErr error
-	listTasksErr   error
-	prepareErr     error
-	commitErr      error
+	saveErr           error
+	getArtifactErr    error
+	listTasksErr      error
+	prepareErr        error
+	commitErr         error
+	failSaveState     TaskState
+	failSaveRemaining int
 
 	listTasksHook func()
 }
@@ -114,6 +116,12 @@ func (s *mgrTestStore) SaveTask(_ context.Context, task DownloadTask) error {
 	defer s.mu.Unlock()
 	if s.saveErr != nil {
 		return s.saveErr
+	}
+	if s.failSaveState != "" && task.State == s.failSaveState && s.failSaveRemaining != 0 {
+		if s.failSaveRemaining > 0 {
+			s.failSaveRemaining--
+		}
+		return errors.New("injected terminal save failure")
 	}
 	s.saves++
 	s.tasks[task.ID] = mgrTestCloneTask(task)
@@ -283,6 +291,20 @@ func (s *mgrTestStore) hasState(id string, state TaskState) bool {
 	return ok && task.State == state
 }
 
+func (s *mgrTestStore) failSavesWhen(state TaskState, remaining int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failSaveState = state
+	s.failSaveRemaining = remaining
+}
+
+func (s *mgrTestStore) savedTaskState(id string) (TaskState, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	task, ok := s.tasks[id]
+	return task.State, ok
+}
+
 type mgrTestResolver struct {
 	mu       sync.Mutex
 	calls    int
@@ -404,6 +426,29 @@ func mgrTestWaitSignal(t *testing.T, ch <-chan struct{}, what string) {
 	case <-ch:
 	case <-time.After(3 * time.Second):
 		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+func mgrTestFastPersist(opts *DownloadManagerOptions) {
+	opts.PersistAttemptTimeout = 10 * time.Millisecond
+	opts.TerminalPersistAttempts = 1
+	opts.PersistRetryDelay = 1 * time.Millisecond
+	opts.PendingRetryBaseDelay = 5 * time.Millisecond
+	opts.PendingRetryMaxDelay = 10 * time.Millisecond
+}
+
+func mgrTestWaitStoredState(t *testing.T, store *mgrTestStore, id string, want TaskState) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		state, ok := store.savedTaskState(id)
+		if ok && state == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("stored task %s state = %q (ok=%v), want %q", id, state, ok, want)
+		}
+		time.Sleep(2 * time.Millisecond)
 	}
 }
 
@@ -835,6 +880,276 @@ func TestDownloadManagerCancelDuringResolve(t *testing.T) {
 	}
 	if downloads, verifies := downloader.counts(); downloads != 0 || verifies != 0 {
 		t.Errorf("downloader calls = %d/%d, want 0/0", downloads, verifies)
+	}
+}
+
+func TestDownloadManagerCancelTerminalWriteFailureIsRecoverable(t *testing.T) {
+	store := newMgrTestStore(t)
+	resolver := &mgrTestResolver{release: mgrTestRelease(mgrTestVersion, ArchAMD64)}
+	started := make(chan struct{})
+	var once sync.Once
+	downloader := &mgrTestDownloader{
+		downloadFn: func(ctx context.Context, _ Release, _ string, _ func(int64)) error {
+			once.Do(func() { close(started) })
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	m := newMgrTestManager(t, store, resolver, downloader, mgrTestFastPersist)
+	store.failSavesWhen(TaskCanceled, -1)
+
+	task, _, err := m.Start(context.Background(), StartDownloadRequest{Arch: ArchAMD64, Version: mgrTestVersion})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	mgrTestWaitSignal(t, started, "download to start")
+
+	if _, ok, err := m.Cancel(context.Background(), task.ID); !ok || !errors.Is(err, ErrTaskStateUnconfirmed) {
+		t.Fatalf("Cancel with failing terminal write = ok=%v err=%v, want ErrTaskStateUnconfirmed", ok, err)
+	}
+
+	live, ok, err := m.Get(context.Background(), task.ID)
+	if err != nil || !ok {
+		t.Fatalf("Get after failed terminal write: ok=%v err=%v", ok, err)
+	}
+	if live.State != TaskCanceled || live.ErrorCode != "" || live.CompletedAt == nil {
+		t.Errorf("live task = %+v, want canceled with no error code", live)
+	}
+	list, err := m.List(context.Background())
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if list.Active != nil {
+		t.Errorf("List active = %+v, want nil after cancellation", list.Active)
+	}
+	if len(list.Recent) != 1 || list.Recent[0].ID != task.ID || list.Recent[0].State != TaskCanceled {
+		t.Errorf("List recent = %+v, want the canceled task", list.Recent)
+	}
+
+	if _, ok, err := m.Cancel(context.Background(), task.ID); !ok || !errors.Is(err, ErrTaskStateUnconfirmed) {
+		t.Fatalf("repeated Cancel while still failing = ok=%v err=%v, want ErrTaskStateUnconfirmed", ok, err)
+	}
+
+	store.failSavesWhen("", 0)
+	canceled, ok, err := m.Cancel(context.Background(), task.ID)
+	if err != nil || !ok {
+		t.Fatalf("Cancel after write recovery: ok=%v err=%v", ok, err)
+	}
+	if canceled.State != TaskCanceled {
+		t.Errorf("Cancel after write recovery state = %q, want canceled", canceled.State)
+	}
+	if stored, ok := store.storedTask(task.ID); !ok || stored.State != TaskCanceled {
+		t.Errorf("stored task after recovery = %+v ok=%v, want canceled", stored, ok)
+	}
+}
+
+func TestDownloadManagerFailedTerminalWriteFailureRecovers(t *testing.T) {
+	store := newMgrTestStore(t)
+	resolver := &mgrTestResolver{err: ErrAssetNotFound}
+	downloader := &mgrTestDownloader{}
+	m := newMgrTestManager(t, store, resolver, downloader, mgrTestFastPersist)
+	store.failSavesWhen(TaskFailed, -1)
+
+	task, _, err := m.Start(context.Background(), StartDownloadRequest{Arch: ArchAMD64, Version: mgrTestVersion})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	failed := mgrTestWaitState(t, m, task.ID, TaskFailed)
+	if failed.ErrorCode != TaskErrorAssetNotFound {
+		t.Errorf("ErrorCode = %q, want %q", failed.ErrorCode, TaskErrorAssetNotFound)
+	}
+	list, err := m.List(context.Background())
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if list.Active != nil || len(list.Recent) != 1 || list.Recent[0].State != TaskFailed {
+		t.Errorf("List = active %+v recent %+v, want failed task only", list.Active, list.Recent)
+	}
+
+	if _, ok, err := m.Cancel(context.Background(), task.ID); !ok || !errors.Is(err, ErrTaskStateUnconfirmed) {
+		t.Fatalf("Cancel with failing failed-state write = ok=%v err=%v, want ErrTaskStateUnconfirmed", ok, err)
+	}
+	store.failSavesWhen("", 0)
+	recovered, ok, err := m.Cancel(context.Background(), task.ID)
+	if err != nil || !ok {
+		t.Fatalf("Cancel after write recovery: ok=%v err=%v", ok, err)
+	}
+	if recovered.State != TaskFailed || recovered.ErrorCode != TaskErrorAssetNotFound {
+		t.Errorf("recovered = %+v, want failed/asset_not_found", recovered)
+	}
+	if stored, ok := store.storedTask(task.ID); !ok || stored.State != TaskFailed {
+		t.Errorf("stored task = %+v ok=%v, want failed", stored, ok)
+	}
+}
+
+func TestDownloadManagerSucceededTaskWriteFailureKeepsArtifact(t *testing.T) {
+	store := newMgrTestStore(t)
+	resolver := &mgrTestResolver{release: mgrTestRelease(mgrTestVersion, ArchAMD64)}
+	downloader := &mgrTestDownloader{}
+	m := newMgrTestManager(t, store, resolver, downloader, mgrTestFastPersist)
+	store.failSavesWhen(TaskSucceeded, -1)
+
+	task, _, err := m.Start(context.Background(), StartDownloadRequest{Arch: ArchAMD64, Version: mgrTestVersion})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	finished := mgrTestWaitState(t, m, task.ID, TaskSucceeded)
+	if finished.BytesDownloaded != 1000 || finished.ErrorCode != "" {
+		t.Errorf("pending succeeded task = %+v", finished)
+	}
+	store.mu.Lock()
+	artifactCount := len(store.committed)
+	store.mu.Unlock()
+	if artifactCount != 1 {
+		t.Fatalf("committed artifacts = %d, want 1", artifactCount)
+	}
+	if _, ok, err := m.Cancel(context.Background(), task.ID); !ok || !errors.Is(err, ErrTaskStateUnconfirmed) {
+		t.Fatalf("Cancel with failing succeeded-state write = ok=%v err=%v, want ErrTaskStateUnconfirmed", ok, err)
+	}
+
+	store.failSavesWhen("", 0)
+	succeeded, ok, err := m.Cancel(context.Background(), task.ID)
+	if err != nil || !ok {
+		t.Fatalf("Cancel after write recovery: ok=%v err=%v", ok, err)
+	}
+	if succeeded.State != TaskSucceeded {
+		t.Errorf("Cancel state = %q, want succeeded", succeeded.State)
+	}
+	if stored, ok := store.storedTask(task.ID); !ok || stored.State != TaskSucceeded {
+		t.Errorf("stored task = %+v ok=%v, want succeeded", stored, ok)
+	}
+	store.mu.Lock()
+	artifactCount = len(store.committed)
+	discarded := len(store.discarded)
+	store.mu.Unlock()
+	if artifactCount != 1 || discarded != 0 {
+		t.Errorf("artifacts = %d discarded = %d, want 1/0 after recovery", artifactCount, discarded)
+	}
+}
+
+func TestDownloadManagerPendingTerminalPersistsInBackground(t *testing.T) {
+	store := newMgrTestStore(t)
+	resolver := &mgrTestResolver{err: ErrAssetNotFound}
+	downloader := &mgrTestDownloader{}
+	m := newMgrTestManager(t, store, resolver, downloader, mgrTestFastPersist)
+	store.failSavesWhen(TaskFailed, 1)
+
+	task, _, err := m.Start(context.Background(), StartDownloadRequest{Arch: ArchAMD64, Version: mgrTestVersion})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	mgrTestWaitState(t, m, task.ID, TaskFailed)
+	mgrTestWaitStoredState(t, store, task.ID, TaskFailed)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		m.mu.Lock()
+		pending := len(m.pending)
+		m.mu.Unlock()
+		if pending == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pending terminal entries = %d, want 0 after background retry", pending)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	list, err := m.List(context.Background())
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if list.Active != nil || len(list.Recent) != 1 || list.Recent[0].ID != task.ID {
+		t.Errorf("List = active %+v recent %+v, want one failed task", list.Active, list.Recent)
+	}
+}
+
+func TestDownloadManagerPendingTerminalSurvivesManyTransientFailures(t *testing.T) {
+	store := newMgrTestStore(t)
+	resolver := &mgrTestResolver{err: ErrAssetNotFound}
+	downloader := &mgrTestDownloader{}
+	m := newMgrTestManager(t, store, resolver, downloader, mgrTestFastPersist)
+	// One finalization attempt plus more than the old ten-attempt background
+	// budget fail before the store becomes writable again.
+	store.failSavesWhen(TaskFailed, 12)
+
+	task, _, err := m.Start(context.Background(), StartDownloadRequest{Arch: ArchAMD64, Version: mgrTestVersion})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	mgrTestWaitState(t, m, task.ID, TaskFailed)
+	mgrTestWaitStoredState(t, store, task.ID, TaskFailed)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		m.mu.Lock()
+		pending := len(m.pending)
+		m.mu.Unlock()
+		if pending == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pending terminal entries = %d, want 0 after continued retry", pending)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func TestDownloadManagerShutdownFlushesPendingTerminal(t *testing.T) {
+	store := newMgrTestStore(t)
+	resolver := &mgrTestResolver{err: ErrAssetNotFound}
+	downloader := &mgrTestDownloader{}
+	m := newMgrTestManager(t, store, resolver, downloader, func(opts *DownloadManagerOptions) {
+		mgrTestFastPersist(opts)
+		// Keep the background retry from winning before Shutdown's final flush.
+		opts.PendingRetryBaseDelay = time.Hour
+		opts.PendingRetryMaxDelay = time.Hour
+	})
+	store.failSavesWhen(TaskFailed, -1)
+
+	task, _, err := m.Start(context.Background(), StartDownloadRequest{Arch: ArchAMD64, Version: mgrTestVersion})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	mgrTestWaitState(t, m, task.ID, TaskFailed)
+	store.failSavesWhen("", 0)
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := m.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("Shutdown with writable store: %v", err)
+	}
+	if stored, ok := store.storedTask(task.ID); !ok || stored.State != TaskFailed {
+		t.Errorf("stored task after shutdown = %+v ok=%v, want failed", stored, ok)
+	}
+	m.mu.Lock()
+	pending := len(m.pending)
+	m.mu.Unlock()
+	if pending != 0 {
+		t.Errorf("pending terminal entries after shutdown = %d, want 0", pending)
+	}
+}
+
+func TestDownloadManagerShutdownReportsUnpersistedPending(t *testing.T) {
+	store := newMgrTestStore(t)
+	resolver := &mgrTestResolver{err: ErrAssetNotFound}
+	downloader := &mgrTestDownloader{}
+	m := newMgrTestManager(t, store, resolver, downloader, mgrTestFastPersist)
+	store.failSavesWhen(TaskFailed, -1)
+
+	task, _, err := m.Start(context.Background(), StartDownloadRequest{Arch: ArchAMD64, Version: mgrTestVersion})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	mgrTestWaitState(t, m, task.ID, TaskFailed)
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := m.Shutdown(shutdownCtx); err == nil {
+		t.Fatal("Shutdown returned nil while a terminal task could not be persisted")
+	}
+	m.mu.Lock()
+	pending := len(m.pending)
+	m.mu.Unlock()
+	if pending != 1 {
+		t.Errorf("pending terminal entries after failed flush = %d, want 1", pending)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 )
@@ -13,6 +14,20 @@ import (
 const (
 	defaultRecentLimit          = 20
 	defaultMaxDecompressedBytes = 256 << 20
+
+	// defaultPersistAttemptTimeout bounds one task-state persistence attempt so
+	// a locked SQLite database cannot hold the manager lock or an HTTP request
+	// for the full busy timeout.
+	defaultPersistAttemptTimeout = 500 * time.Millisecond
+	// defaultTerminalPersistAttempts is the number of quick attempts made while
+	// finalizing a task before its terminal state is kept pending.
+	defaultTerminalPersistAttempts = 2
+	defaultPersistRetryDelay       = 100 * time.Millisecond
+	// Pending terminal tasks are retried in the background with a capped
+	// backoff until they are persisted or the manager shuts down; each attempt
+	// and each synchronous caller wait is bounded separately.
+	defaultPendingRetryBaseDelay = 250 * time.Millisecond
+	defaultPendingRetryMaxDelay  = 4 * time.Second
 )
 
 // errManagerShutdown is returned when a new task is requested after Shutdown
@@ -40,6 +55,22 @@ type DownloadManagerOptions struct {
 	Now func() time.Time
 	// NewID returns a new task identifier; it defaults to a crypto/rand ID.
 	NewID func() (string, error)
+
+	// PersistAttemptTimeout bounds one SaveTask attempt during task state
+	// transitions and finalization. Zero uses defaultPersistAttemptTimeout.
+	PersistAttemptTimeout time.Duration
+	// TerminalPersistAttempts is how many attempts finalization makes before a
+	// terminal state is kept pending for retry. Zero uses 2.
+	TerminalPersistAttempts int
+	// PersistRetryDelay is the delay between finalization attempts. Zero uses
+	// 100ms.
+	PersistRetryDelay time.Duration
+	// PendingRetryBaseDelay and PendingRetryMaxDelay control the exponential
+	// backoff of background retries of pending terminal states (default 250ms
+	// and 4s). Retries continue at the capped interval until the task is
+	// persisted or the manager shuts down.
+	PendingRetryBaseDelay time.Duration
+	PendingRetryMaxDelay  time.Duration
 }
 
 // DownloadManager owns background core archive downloads. At most one download
@@ -54,12 +85,21 @@ type DownloadManager struct {
 	now                  func() time.Time
 	newID                func() (string, error)
 
+	persistAttemptTimeout   time.Duration
+	terminalPersistAttempts int
+	persistRetryDelay       time.Duration
+	pendingRetryBaseDelay   time.Duration
+	pendingRetryMaxDelay    time.Duration
+
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
 
 	mu       sync.Mutex
 	active   *activeDownload
+	pending  map[string]DownloadTask
 	shutdown bool
+	runWG    sync.WaitGroup
+	retryWG  sync.WaitGroup
 }
 
 type activeDownload struct {
@@ -103,15 +143,44 @@ func NewDownloadManager(ctx context.Context, opts DownloadManagerOptions) (*Down
 	if newID == nil {
 		newID = randomTaskID
 	}
+	persistAttemptTimeout := opts.PersistAttemptTimeout
+	if persistAttemptTimeout <= 0 {
+		persistAttemptTimeout = defaultPersistAttemptTimeout
+	}
+	terminalPersistAttempts := opts.TerminalPersistAttempts
+	if terminalPersistAttempts <= 0 {
+		terminalPersistAttempts = defaultTerminalPersistAttempts
+	}
+	persistRetryDelay := opts.PersistRetryDelay
+	if persistRetryDelay <= 0 {
+		persistRetryDelay = defaultPersistRetryDelay
+	}
+	pendingRetryBaseDelay := opts.PendingRetryBaseDelay
+	if pendingRetryBaseDelay <= 0 {
+		pendingRetryBaseDelay = defaultPendingRetryBaseDelay
+	}
+	pendingRetryMaxDelay := opts.PendingRetryMaxDelay
+	if pendingRetryMaxDelay <= 0 {
+		pendingRetryMaxDelay = defaultPendingRetryMaxDelay
+	}
+	if pendingRetryMaxDelay < pendingRetryBaseDelay {
+		pendingRetryMaxDelay = pendingRetryBaseDelay
+	}
 
 	m := &DownloadManager{
-		resolver:             opts.Resolver,
-		downloader:           opts.Downloader,
-		store:                opts.Store,
-		maxDecompressedBytes: maxDecompressed,
-		recentLimit:          recentLimit,
-		now:                  now,
-		newID:                newID,
+		resolver:                opts.Resolver,
+		downloader:              opts.Downloader,
+		store:                   opts.Store,
+		maxDecompressedBytes:    maxDecompressed,
+		recentLimit:             recentLimit,
+		now:                     now,
+		newID:                   newID,
+		persistAttemptTimeout:   persistAttemptTimeout,
+		terminalPersistAttempts: terminalPersistAttempts,
+		persistRetryDelay:       persistRetryDelay,
+		pendingRetryBaseDelay:   pendingRetryBaseDelay,
+		pendingRetryMaxDelay:    pendingRetryMaxDelay,
+		pending:                 make(map[string]DownloadTask),
 	}
 	m.rootCtx, m.rootCancel = context.WithCancel(context.Background())
 
@@ -165,6 +234,11 @@ func (m *DownloadManager) Start(ctx context.Context, req StartDownloadRequest) (
 		return DownloadTask{}, false, fmt.Errorf("core: look up local artifact: %w", err)
 	}
 	if ok {
+		for _, task := range m.pending {
+			if task.Version == req.Version && task.Arch == req.Arch && task.State == TaskSucceeded {
+				return task, false, nil
+			}
+		}
 		recent, err := m.store.ListTasks(ctx, m.recentLimit+1)
 		if err != nil {
 			return DownloadTask{}, false, fmt.Errorf("core: list downloads: %w", err)
@@ -194,7 +268,7 @@ func (m *DownloadManager) Start(ctx context.Context, req StartDownloadRequest) (
 			return DownloadTask{}, false, err
 		}
 		task.ID = id
-		if err := m.store.SaveTask(ctx, task); err != nil {
+		if err := m.saveTaskBounded(ctx, task); err != nil {
 			return DownloadTask{}, false, fmt.Errorf("core: save reused download: %w", err)
 		}
 		return task, false, nil
@@ -214,15 +288,31 @@ func (m *DownloadManager) Start(ctx context.Context, req StartDownloadRequest) (
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	if err := m.store.SaveTask(ctx, task); err != nil {
+	if err := m.saveTaskBounded(ctx, task); err != nil {
 		return DownloadTask{}, false, fmt.Errorf("core: save new download: %w", err)
 	}
 
 	taskCtx, cancel := context.WithCancel(m.rootCtx)
 	a := &activeDownload{task: task, cancel: cancel, done: make(chan struct{})}
 	m.active = a
+	m.runWG.Add(1)
 	go m.run(taskCtx, a)
 	return task, true, nil
+}
+
+// saveTaskBounded bounds one Start-path SaveTask so a locked database cannot
+// hold the manager lock for the driver's full busy timeout.
+func (m *DownloadManager) saveTaskBounded(ctx context.Context, task DownloadTask) error {
+	attemptCtx, cancel := context.WithTimeout(ctx, m.persistAttemptTimeout)
+	defer cancel()
+	return m.store.SaveTask(attemptCtx, task)
+}
+
+// taskReadContext bounds a store read performed while the manager lock is
+// held, so a stuck database cannot block every manager request or shutdown
+// forever.
+func (m *DownloadManager) taskReadContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, m.persistAttemptTimeout)
 }
 
 // Get returns the live task when it is active, otherwise the stored record.
@@ -231,13 +321,16 @@ func (m *DownloadManager) Get(ctx context.Context, id string) (DownloadTask, boo
 		ctx = context.Background()
 	}
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.active != nil && m.active.task.ID == id {
-		task := m.active.task
-		m.mu.Unlock()
+		return m.active.task, true, nil
+	}
+	if task, ok := m.pending[id]; ok {
 		return task, true, nil
 	}
-	m.mu.Unlock()
-	task, ok, err := m.store.GetTask(ctx, id)
+	readCtx, cancel := m.taskReadContext(ctx)
+	task, ok, err := m.store.GetTask(readCtx, id)
+	cancel()
 	if err != nil {
 		return DownloadTask{}, false, fmt.Errorf("core: get download: %w", err)
 	}
@@ -261,8 +354,20 @@ func (m *DownloadManager) List(ctx context.Context) (DownloadList, error) {
 		active = &task
 		activeID = task.ID
 	}
+	pending := make([]DownloadTask, 0, len(m.pending))
+	pendingIDs := make(map[string]struct{}, len(m.pending))
+	for id, task := range m.pending {
+		pending = append(pending, task)
+		pendingIDs[id] = struct{}{}
+	}
 
-	stored, err := m.store.ListTasks(ctx, m.recentLimit+1)
+	limit := m.recentLimit + len(pending) + 1
+	if limit > 100 {
+		limit = 100
+	}
+	readCtx, cancel := m.taskReadContext(ctx)
+	stored, err := m.store.ListTasks(readCtx, limit)
+	cancel()
 	if err != nil {
 		return DownloadList{}, fmt.Errorf("core: list downloads: %w", err)
 	}
@@ -271,19 +376,32 @@ func (m *DownloadManager) List(ctx context.Context) (DownloadList, error) {
 		if task.ID == activeID {
 			continue
 		}
+		if _, isPending := pendingIDs[task.ID]; isPending {
+			continue
+		}
 		if !task.State.Terminal() {
 			continue
 		}
 		recent = append(recent, task)
-		if len(recent) == m.recentLimit {
-			break
+	}
+	recent = append(recent, pending...)
+	sort.SliceStable(recent, func(i, j int) bool {
+		if !recent[i].CreatedAt.Equal(recent[j].CreatedAt) {
+			return recent[i].CreatedAt.After(recent[j].CreatedAt)
 		}
+		return recent[i].ID > recent[j].ID
+	})
+	if len(recent) > m.recentLimit {
+		recent = recent[:m.recentLimit]
 	}
 	return DownloadList{Active: active, Recent: recent}, nil
 }
 
 // Cancel cancels an active task and waits for it to reach a terminal state.
 // Terminal tasks are returned unchanged, so repeated cancellation is safe.
+// A successful response is only returned after the terminal state has been
+// confirmed in the store (or persisted by this call); if that cannot be
+// confirmed, an explicit error is returned instead of an older active record.
 func (m *DownloadManager) Cancel(ctx context.Context, id string) (DownloadTask, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -303,11 +421,76 @@ func (m *DownloadManager) Cancel(ctx context.Context, id string) (DownloadTask, 
 			return DownloadTask{}, true, ctx.Err()
 		}
 	}
-	task, ok, err := m.store.GetTask(ctx, id)
-	if err != nil {
-		return DownloadTask{}, false, fmt.Errorf("core: get download: %w", err)
+
+	m.mu.Lock()
+	task, ok := m.pending[id]
+	if !ok {
+		if m.active != nil && m.active.task.ID == id {
+			task = m.active.task
+			ok = true
+		} else {
+			var err error
+			readCtx, cancel := m.taskReadContext(ctx)
+			task, ok, err = m.store.GetTask(readCtx, id)
+			cancel()
+			if err != nil {
+				m.mu.Unlock()
+				return DownloadTask{}, false, fmt.Errorf("core: get download: %w", err)
+			}
+		}
 	}
-	return task, ok, nil
+	_, wasPending := m.pending[id]
+	m.mu.Unlock()
+
+	if !ok {
+		return DownloadTask{}, false, nil
+	}
+	if !task.State.Terminal() {
+		return DownloadTask{}, true, ErrTaskStateUnconfirmed
+	}
+	if wasPending {
+		persisted, ok, err := m.persistPendingTask(ctx, id)
+		if err != nil {
+			return DownloadTask{}, true, fmt.Errorf("%w: %w", ErrTaskStateUnconfirmed, err)
+		}
+		if ok {
+			return persisted, true, nil
+		}
+		// Another retry persisted and removed the pending entry meanwhile.
+		m.mu.Lock()
+		readCtx, cancel := m.taskReadContext(ctx)
+		task, ok, err = m.store.GetTask(readCtx, id)
+		cancel()
+		m.mu.Unlock()
+		if err != nil {
+			return DownloadTask{}, true, fmt.Errorf("%w: get download: %w", ErrTaskStateUnconfirmed, err)
+		}
+		if !ok || !task.State.Terminal() {
+			return DownloadTask{}, true, ErrTaskStateUnconfirmed
+		}
+	}
+	return task, true, nil
+}
+
+// persistPendingTask makes one bounded attempt to persist a pending terminal
+// task and remove it from the pending set on success. It reports ok=false when
+// the pending entry disappeared because another retry already persisted it.
+func (m *DownloadManager) persistPendingTask(ctx context.Context, id string) (DownloadTask, bool, error) {
+	m.mu.Lock()
+	task, ok := m.pending[id]
+	m.mu.Unlock()
+	if !ok {
+		return DownloadTask{}, false, nil
+	}
+	attemptCtx, cancel := context.WithTimeout(ctx, m.persistAttemptTimeout)
+	defer cancel()
+	if err := m.store.SaveTask(attemptCtx, task); err != nil {
+		return DownloadTask{}, true, err
+	}
+	m.mu.Lock()
+	delete(m.pending, id)
+	m.mu.Unlock()
+	return task, true, nil
 }
 
 // ListArtifacts returns verified local archives.
@@ -322,37 +505,89 @@ func (m *DownloadManager) ListArtifacts(ctx context.Context) ([]Artifact, error)
 	return artifacts, nil
 }
 
-// Shutdown stops the active task and waits until it has persisted a terminal
-// state, or until ctx expires. Tasks interrupted this way are marked failed
-// with TaskErrorInterrupted so they can be retried after a restart.
+// Shutdown stops the active task, waits until every run goroutine has exited,
+// makes a bounded best-effort attempt to persist pending terminal tasks, and
+// waits for background retry goroutines, or until ctx expires. Tasks
+// interrupted this way are marked failed with TaskErrorInterrupted so they can
+// be retried after a restart. A pending terminal task that still cannot be
+// persisted during shutdown is reported as an error rather than silently
+// dropped.
 func (m *DownloadManager) Shutdown(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	m.mu.Lock()
 	m.shutdown = true
-	var done chan struct{}
 	if m.active != nil {
 		m.active.shutdown = true
-		done = m.active.done
 		m.active.cancel()
 	}
 	m.mu.Unlock()
 	m.rootCancel()
 
-	if done != nil {
-		select {
-		case <-done:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	runDone := make(chan struct{})
+	go func() {
+		m.runWG.Wait()
+		close(runDone)
+	}()
+	select {
+	case <-runDone:
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	return nil
+
+	flushErr := m.flushPending(ctx)
+
+	retryDone := make(chan struct{})
+	go func() {
+		m.retryWG.Wait()
+		close(retryDone)
+	}()
+	select {
+	case <-retryDone:
+		return flushErr
+	case <-ctx.Done():
+		return errors.Join(flushErr, ctx.Err())
+	}
+}
+
+// flushPending makes one bounded best-effort SaveTask attempt for every
+// terminal task that is still only in memory. It is called on shutdown so a
+// temporarily unavailable database gets one last chance to receive the real
+// terminal state before the process exits.
+func (m *DownloadManager) flushPending(ctx context.Context) error {
+	m.mu.Lock()
+	pending := make([]DownloadTask, 0, len(m.pending))
+	for _, task := range m.pending {
+		pending = append(pending, task)
+	}
+	m.mu.Unlock()
+	if len(pending) == 0 {
+		return nil
+	}
+
+	flushCtx, cancel := context.WithTimeout(ctx, 2*m.persistAttemptTimeout)
+	defer cancel()
+	var errs []error
+	for _, task := range pending {
+		attemptCtx, attemptCancel := context.WithTimeout(flushCtx, m.persistAttemptTimeout)
+		err := m.store.SaveTask(attemptCtx, task)
+		attemptCancel()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("core: persist pending terminal task %s: %w", task.ID, err))
+			continue
+		}
+		m.mu.Lock()
+		delete(m.pending, task.ID)
+		m.mu.Unlock()
+	}
+	return errors.Join(errs...)
 }
 
 // run executes one download task. It is the only goroutine that mutates the
 // active task's state; API readers hold m.mu.
 func (m *DownloadManager) run(ctx context.Context, a *activeDownload) {
+	defer m.runWG.Done()
 	defer func() {
 		m.clearActive(a)
 		a.cancel()
@@ -422,7 +657,7 @@ func (m *DownloadManager) run(ctx context.Context, a *activeDownload) {
 		m.finishFromErrorContext(ctx, a, taskErrorCodeForCommit(err))
 		return
 	}
-	m.finish(a, TaskSucceeded, func(task *DownloadTask) {
+	m.finalize(a, TaskSucceeded, func(task *DownloadTask) {
 		task.BytesDownloaded = release.SizeBytes
 		task.ErrorCode = ""
 	})
@@ -437,35 +672,40 @@ func (m *DownloadManager) finishFromErrorContext(ctx context.Context, a *activeD
 		shuttingDown := a.shutdown
 		m.mu.Unlock()
 		if shuttingDown {
-			m.finish(a, TaskFailed, func(task *DownloadTask) {
+			m.finalize(a, TaskFailed, func(task *DownloadTask) {
 				task.ErrorCode = TaskErrorInterrupted
 			})
 			return
 		}
 		if ctx.Err() != nil {
-			m.finish(a, TaskCanceled, func(task *DownloadTask) {
+			m.finalize(a, TaskCanceled, func(task *DownloadTask) {
 				task.ErrorCode = ""
 			})
 			return
 		}
 	}
-	m.finish(a, TaskFailed, func(task *DownloadTask) {
+	m.finalize(a, TaskFailed, func(task *DownloadTask) {
 		task.ErrorCode = code
 	})
 }
 
-// transition updates the active task in memory and persists the state change.
-// Intermediate persistence failures are not fatal: the final transition will
-// try again and report a failure if the store is still unavailable.
+// transition updates the active task in memory and persists the state change
+// without holding the manager lock during the store call. Intermediate
+// persistence failures are not fatal: the final transition persists the full
+// terminal task and retries if needed.
 func (m *DownloadManager) transition(a *activeDownload, state TaskState, mutate func(*DownloadTask)) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	a.task.State = state
 	a.task.UpdatedAt = m.now().UTC()
 	if mutate != nil {
 		mutate(&a.task)
 	}
-	_ = m.store.SaveTask(context.Background(), a.task)
+	snapshot := a.task
+	m.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), m.persistAttemptTimeout)
+	defer cancel()
+	_ = m.store.SaveTask(ctx, snapshot)
 }
 
 // setProgress updates only the in-memory counter; progress is never written
@@ -478,25 +718,105 @@ func (m *DownloadManager) setProgress(a *activeDownload, downloaded int64) {
 	m.mu.Unlock()
 }
 
-// finish moves the active task into a terminal state and persists it.
-func (m *DownloadManager) finish(a *activeDownload, state TaskState, mutate func(*DownloadTask)) {
+// finalize moves the active task into a terminal state and persists it without
+// holding the manager lock during store calls. A terminal state that cannot be
+// persisted is kept in the in-memory pending set (retried in the background and
+// by later Cancel calls) so the API never substitutes an older active record.
+func (m *DownloadManager) finalize(a *activeDownload, state TaskState, mutate func(*DownloadTask)) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	now := m.now().UTC()
-	a.task.State = state
-	a.task.UpdatedAt = now
-	a.task.CompletedAt = &now
+	terminal := a.task
+	terminal.State = state
+	terminal.UpdatedAt = now
+	terminal.CompletedAt = &now
 	if mutate != nil {
-		mutate(&a.task)
+		mutate(&terminal)
 	}
-	if err := m.store.SaveTask(context.Background(), a.task); err != nil && state == TaskSucceeded {
-		// The artifact was committed, but the task record could not be marked
-		// succeeded. Never report a success the store does not know about.
-		a.task.State = TaskFailed
-		a.task.ErrorCode = TaskErrorStorageError
-		a.task.UpdatedAt = now
-		_ = m.store.SaveTask(context.Background(), a.task)
+	m.mu.Unlock()
+
+	if m.persistTerminal(terminal) == nil {
+		m.mu.Lock()
+		if m.active == a {
+			a.task = terminal
+			m.active = nil
+		}
+		delete(m.pending, terminal.ID)
+		m.mu.Unlock()
+		return
 	}
+
+	m.mu.Lock()
+	if m.active == a {
+		m.active = nil
+	}
+	m.pending[terminal.ID] = terminal
+	m.mu.Unlock()
+	m.schedulePendingRetry(terminal.ID)
+}
+
+// persistTerminal makes a bounded number of attempts to persist a terminal
+// task. Each attempt has its own timeout so a locked database cannot block the
+// manager lock or shutdown for the full driver busy timeout.
+func (m *DownloadManager) persistTerminal(task DownloadTask) error {
+	var lastErr error
+	for attempt := 0; attempt < m.terminalPersistAttempts; attempt++ {
+		if attempt > 0 {
+			time.Sleep(m.persistRetryDelay)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), m.persistAttemptTimeout)
+		err := m.store.SaveTask(ctx, task)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = errors.New("core: terminal task persistence failed")
+	}
+	return lastErr
+}
+
+// schedulePendingRetry starts one background retry loop for a pending terminal
+// task. Each attempt and each backoff wait is bounded; the loop stops on
+// success, when the task is no longer pending, or when the manager shuts down.
+func (m *DownloadManager) schedulePendingRetry(id string) {
+	m.retryWG.Add(1)
+	go func() {
+		defer m.retryWG.Done()
+		delay := m.pendingRetryBaseDelay
+		for {
+			timer := time.NewTimer(delay)
+			select {
+			case <-timer.C:
+			case <-m.rootCtx.Done():
+				timer.Stop()
+				return
+			}
+			m.mu.Lock()
+			task, ok := m.pending[id]
+			m.mu.Unlock()
+			if !ok {
+				return
+			}
+			ctx, cancel := context.WithTimeout(m.rootCtx, m.persistAttemptTimeout)
+			err := m.store.SaveTask(ctx, task)
+			cancel()
+			if err == nil {
+				m.mu.Lock()
+				delete(m.pending, id)
+				m.mu.Unlock()
+				return
+			}
+			if m.rootCtx.Err() != nil {
+				return
+			}
+			delay *= 2
+			if delay > m.pendingRetryMaxDelay {
+				delay = m.pendingRetryMaxDelay
+			}
+		}
+	}()
 }
 
 func (m *DownloadManager) clearActive(a *activeDownload) {

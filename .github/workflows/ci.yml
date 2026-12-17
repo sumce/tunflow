@@ -2,8 +2,7 @@ name: CI
 
 # Runs on every push and pull request. This workflow only validates the
 # repository: it does not publish releases, sign packages or use secrets.
-# OpenWrt SDK packaging is intentionally not part of CI yet; see
-# openwrt/README.md for the current status and manual SDK verification steps.
+# The separate OpenWrt APK workflow builds the installable package.
 on:
   push:
   pull_request:

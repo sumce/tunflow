@@ -9,8 +9,7 @@
 # under the configured data_dir and is managed through the Controller API.
 # The WebUI is embedded in /usr/bin/tunflow.
 #
-# NOTE: this script is part of the unverified OpenWrt packaging draft; see
-# openwrt/README.md. It has not yet been exercised on a real OpenWrt device.
+# Installed by the tunflow OpenWrt package; see openwrt/README.md.
 
 USE_PROCD=1
 

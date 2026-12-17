@@ -1,10 +1,12 @@
 import { Cpu, LoaderCircle, Search } from 'lucide-react'
 import { useState } from 'react'
+import { DownloadTasks } from '../components/cores/DownloadTasks'
 import { ReleaseDetails } from '../components/cores/ReleaseDetails'
 import { Button } from '../components/ui/Button'
 import { IconTile } from '../components/ui/IconTile'
 import { PageHeader } from '../components/ui/PageHeader'
 import { Panel } from '../components/ui/Panel'
+import { useCoreDownloads } from '../hooks/useCoreDownloads'
 import { useCoreRelease } from '../hooks/useCoreRelease'
 import { useI18n } from '../i18n/useI18n'
 import { isCoreVersion, type CoreArch } from '../lib/api'
@@ -57,6 +59,7 @@ export function CoresPage() {
   const [mode, setMode] = useState<QueryMode>('latest')
   const [version, setVersion] = useState('')
   const { state, check, reset } = useCoreRelease()
+  const downloads = useCoreDownloads()
   const loading = state.status === 'loading'
   const invalid = mode === 'specific' && !isCoreVersion(version)
 
@@ -169,8 +172,20 @@ export function CoresPage() {
           </Button>
         </form>
 
-        <ReleaseDetails state={state} />
+        <ReleaseDetails
+          state={state}
+          downloads={{
+            starting: downloads.starting,
+            active: downloads.active,
+            artifacts: downloads.artifacts,
+            onDownload: (release) => {
+              void downloads.start(release.arch, release.version)
+            },
+          }}
+        />
       </Panel>
+
+      <DownloadTasks downloads={downloads} />
     </div>
   )
 }

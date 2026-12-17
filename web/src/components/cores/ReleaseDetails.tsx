@@ -1,103 +1,108 @@
-import { Check, CircleAlert, Copy, Info } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { Check, CircleAlert, Download, Info, LoaderCircle } from 'lucide-react'
 import type { ReleaseState } from '../../hooks/useCoreRelease'
 import { useI18n } from '../../i18n/useI18n'
+import { CORE_DOWNLOAD_STATE_META } from '../../lib/core-download-status'
+import {
+  findCoreArtifact,
+  type CoreArtifact,
+  type CoreDownloadRequest,
+  type CoreDownloadTask,
+} from '../../lib/core-downloads'
 import type { CoreRelease } from '../../lib/api'
 import { formatBytes } from '../../lib/format'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
+import { Digest } from './Digest'
+import { Field } from './Field'
 
-function Digest({ sha256 }: { sha256: string }) {
-  const { t } = useI18n()
-  const [feedback, setFeedback] = useState<'idle' | 'copied' | 'failed'>('idle')
-
-  useEffect(() => {
-    if (feedback !== 'copied') return
-    const timer = window.setTimeout(() => setFeedback('idle'), 2500)
-    return () => window.clearTimeout(timer)
-  }, [feedback])
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(sha256)
-      setFeedback('copied')
-    } catch {
-      // The Clipboard API may be unavailable on a router served over HTTP.
-      setFeedback('failed')
-    }
-  }
-
-  return (
-    <div className="col-span-full grid min-w-0 grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1 sm:grid-cols-[8rem_1fr_auto]">
-      <dt className="text-xs font-medium text-muted">SHA-256</dt>
-      <dd className="col-span-2 min-w-0 sm:col-span-1">
-        <code className="select-all break-all font-mono text-[13px] leading-6">{sha256}</code>
-      </dd>
-      <dd className="col-start-2 row-start-1 sm:col-start-3">
-        <Button
-          size="sm"
-          variant="ghost"
-          aria-label={t('cores.copyAria')}
-          onClick={() => void copy()}
-          className="px-2"
-        >
-          {feedback === 'copied' ? (
-            <Check className="h-4 w-4 text-success" aria-hidden="true" />
-          ) : (
-            <Copy className="h-4 w-4" aria-hidden="true" />
-          )}
-          {t(feedback === 'copied' ? 'cores.copied' : 'cores.copy')}
-        </Button>
-      </dd>
-      <dd
-        role="status"
-        className={feedback === 'failed' ? 'col-span-full text-xs leading-5 text-danger' : 'sr-only'}
-      >
-        {feedback === 'failed' && t('cores.copyFailed')}
-        {feedback === 'copied' && t('cores.copied')}
-      </dd>
-    </div>
-  )
+export type ReleaseDownloads = {
+  starting: CoreDownloadRequest | null
+  active: CoreDownloadTask | null
+  artifacts: readonly CoreArtifact[]
+  onDownload: (release: CoreRelease) => void
 }
 
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="min-w-0 space-y-1">
-      <dt className="text-xs font-medium text-muted">{label}</dt>
-      <dd className="wrap-anywhere text-sm font-medium leading-6">{children}</dd>
-    </div>
-  )
-}
-
-function Asset({ release }: { release: CoreRelease }) {
+function Asset({ release, downloads }: { release: CoreRelease; downloads: ReleaseDownloads }) {
   const { t, locale } = useI18n()
+  const artifact = findCoreArtifact(downloads.artifacts, release.version, release.arch)
+  const matchingActive =
+    downloads.active !== null &&
+    downloads.active.version === release.version &&
+    downloads.active.arch === release.arch
+      ? downloads.active
+      : null
+  const submitting =
+    downloads.starting !== null &&
+    downloads.starting.version === release.version &&
+    downloads.starting.arch === release.arch
+  const blocked = downloads.starting !== null || matchingActive !== null
+
   return (
-    <dl className="mt-5 grid grid-cols-2 gap-4 sm:grid-cols-4">
-      <Field label={t('cores.release')}>
-        <code>{release.version}</code>
-      </Field>
-      <Field label={t('cores.os')}>
-        <span className="capitalize">{release.os}</span>
-      </Field>
-      <Field label={t('cores.cpu')}>
-        <code>{release.arch}</code>
-      </Field>
-      <Field label={t('cores.size')}>
-        {formatBytes(release.sizeBytes, locale)}
-        <span className="ml-1.5 inline-block text-xs font-normal text-muted">
-          ({t('cores.bytes', { count: release.sizeBytes.toLocaleString(locale) })})
-        </span>
-      </Field>
-      <div className="col-span-full grid min-w-0 gap-x-3 gap-y-1 border-t border-border/70 pt-4 sm:grid-cols-[8rem_1fr] sm:items-baseline">
-        <dt className="text-xs font-medium text-muted">{t('cores.asset')}</dt>
-        <dd className="min-w-0 wrap-anywhere font-mono text-[13px] leading-6">{release.assetName}</dd>
+    <div className="mt-5 space-y-4">
+      <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+        <Field label={t('cores.release')}>
+          <code>{release.version}</code>
+        </Field>
+        <Field label={t('cores.os')}>
+          <span className="capitalize">{release.os}</span>
+        </Field>
+        <Field label={t('cores.cpu')}>
+          <code>{release.arch}</code>
+        </Field>
+        <Field label={t('cores.size')}>
+          {formatBytes(release.sizeBytes, locale)}
+          <span className="ml-1.5 inline-block text-xs font-normal text-muted">
+            ({t('cores.bytes', { count: release.sizeBytes.toLocaleString(locale) })})
+          </span>
+        </Field>
+        <div className="col-span-full grid min-w-0 gap-x-3 gap-y-1 border-t border-border/70 pt-4 sm:grid-cols-[8rem_1fr] sm:items-baseline">
+          <dt className="text-xs font-medium text-muted">{t('cores.asset')}</dt>
+          <dd className="min-w-0 wrap-anywhere font-mono text-[13px] leading-6">
+            {release.assetName}
+          </dd>
+        </div>
+        <Digest sha256={release.sha256} />
+      </dl>
+
+      <div className="flex flex-wrap items-center gap-2 border-t border-border/70 pt-4">
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => downloads.onDownload(release)}
+          disabled={blocked}
+          aria-busy={submitting}
+          aria-label={t('cores.downloadAria', { version: release.version, arch: release.arch })}
+        >
+          {submitting ? (
+            <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          {t(submitting ? 'cores.downloadSubmitting' : 'cores.download')}
+        </Button>
+        {artifact ? (
+          <Badge tone="success">
+            <Check className="h-3.5 w-3.5" aria-hidden="true" />
+            {t('cores.verified')}
+          </Badge>
+        ) : null}
+        {matchingActive ? (
+          <Badge tone={CORE_DOWNLOAD_STATE_META[matchingActive.state].tone}>
+            {t(CORE_DOWNLOAD_STATE_META[matchingActive.state].labelKey)}
+          </Badge>
+        ) : null}
       </div>
-      <Digest sha256={release.sha256} />
-    </dl>
+    </div>
   )
 }
 
-export function ReleaseDetails({ state }: { state: ReleaseState }) {
+export function ReleaseDetails({
+  state,
+  downloads,
+}: {
+  state: ReleaseState
+  downloads: ReleaseDownloads
+}) {
   const { t } = useI18n()
   const unavailable = state.status === 'error' && state.kind === 'not_found'
 
@@ -133,7 +138,7 @@ export function ReleaseDetails({ state }: { state: ReleaseState }) {
           {t(`cores.error.${state.kind}`)}
         </p>
       )}
-      {state.status === 'success' && <Asset release={state.release} />}
+      {state.status === 'success' && <Asset release={state.release} downloads={downloads} />}
     </section>
   )
 }

@@ -6,6 +6,7 @@ import { AppShell } from './components/layout/AppShell'
 import { useHealthPolling } from './hooks/useHealthPolling'
 import { useThemeEffect } from './hooks/useTheme'
 import { useI18n } from './i18n/useI18n'
+import { CoresPage } from './pages/CoresPage'
 import { DiagnosticsPage } from './pages/DiagnosticsPage'
 import { InterfacesPage } from './pages/InterfacesPage'
 import { NodesPage } from './pages/NodesPage'
@@ -55,6 +56,7 @@ export default function App() {
               }
             />
             <Route path="diagnostics" element={<DiagnosticsPage />} />
+            <Route path="cores" element={<CoresPage />} />
             <Route path="settings" element={<SettingsPage />} />
             <Route path="*" element={<NotFoundPage />} />
           </Route>

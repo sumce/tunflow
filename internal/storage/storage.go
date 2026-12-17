@@ -1,0 +1,258 @@
+// Package storage owns TunFlow's embedded SQLite database.
+//
+// It opens the database file, applies versioned schema migrations and exposes
+// a small API for the rest of the controller. The database is a plain file
+// inside the configured data directory; no external database service is
+// required on the router.
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	_ "modernc.org/sqlite" // CGO-free SQLite driver, registered as "sqlite".
+)
+
+const (
+	// FileName is the SQLite database file name inside the data directory.
+	FileName = "tunflow.db"
+
+	// driverName is the database/sql driver registered by modernc.org/sqlite.
+	driverName = "sqlite"
+
+	// timestampLayout is used for all TEXT timestamps written by this package.
+	timestampLayout = time.RFC3339
+)
+
+// dsnOptions configures every pooled connection. busy_timeout makes writers
+// wait for a competing lock instead of failing immediately; WAL keeps readers
+// from blocking the single writer; immediate transactions take the write lock
+// up front so migrations and future state changes cannot deadlock on upgrade.
+const dsnOptions = "_busy_timeout=5000&_foreign_keys=on&_journal_mode=WAL&_synchronous=NORMAL&_txlock=immediate"
+
+// Store is a handle to the TunFlow SQLite database.
+type Store struct {
+	db   *sql.DB
+	path string
+}
+
+// Open opens (creating the file and its parent directory when needed) the
+// SQLite database at path, checks connectivity and applies pending migrations.
+//
+// Callers own the returned Store and must call Close when done.
+func Open(ctx context.Context, path string) (*Store, error) {
+	if path == "" {
+		return nil, errors.New("storage: database path must not be empty")
+	}
+
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("storage: create data directory %q: %w", dir, err)
+	}
+
+	db, err := sql.Open(driverName, path+"?"+dsnOptions)
+	if err != nil {
+		return nil, fmt.Errorf("storage: open %q: %w", path, err)
+	}
+	// SQLite has a single writer; a small pool allows concurrent readers while
+	// busy_timeout serialises writers.
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(4)
+
+	store := &Store{db: db, path: path}
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("storage: ping %q: %w", path, err)
+	}
+	if err := store.Migrate(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return store, nil
+}
+
+// Close releases the database connections. It is safe to call on a nil Store.
+func (s *Store) Close() error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	if err := s.db.Close(); err != nil {
+		return fmt.Errorf("storage: close %q: %w", s.path, err)
+	}
+	return nil
+}
+
+// Path returns the filesystem path of the database file.
+func (s *Store) Path() string {
+	if s == nil {
+		return ""
+	}
+	return s.path
+}
+
+// DB exposes the underlying connection pool for packages that need SQL access.
+// Most callers should prefer the helpers in this package.
+func (s *Store) DB() *sql.DB {
+	if s == nil {
+		return nil
+	}
+	return s.db
+}
+
+// SchemaVersion returns the highest migration version recorded in the
+// database. It must be called on an open store; an unmigrated database that
+// has no schema_migrations table yields an error.
+func (s *Store) SchemaVersion(ctx context.Context) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, errors.New("storage: store is not open")
+	}
+	var version int
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&version); err != nil {
+		return 0, fmt.Errorf("storage: read schema version: %w", err)
+	}
+	return version, nil
+}
+
+// GetSetting returns the value stored for key and whether the key exists.
+func (s *Store) GetSetting(ctx context.Context, key string) (string, bool, error) {
+	if s == nil || s.db == nil {
+		return "", false, errors.New("storage: store is not open")
+	}
+	if key == "" {
+		return "", false, errors.New("storage: setting key must not be empty")
+	}
+	var value string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&value)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", false, nil
+	case err != nil:
+		return "", false, fmt.Errorf("storage: get setting %q: %w", key, err)
+	default:
+		return value, true, nil
+	}
+}
+
+// SetSetting inserts or updates the value stored for key.
+func (s *Store) SetSetting(ctx context.Context, key, value string) error {
+	if s == nil || s.db == nil {
+		return errors.New("storage: store is not open")
+	}
+	if key == "" {
+		return errors.New("storage: setting key must not be empty")
+	}
+	const statement = `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+	if _, err := s.db.ExecContext(ctx, statement, key, value, time.Now().UTC().Format(timestampLayout)); err != nil {
+		return fmt.Errorf("storage: set setting %q: %w", key, err)
+	}
+	return nil
+}
+
+// migration is one forward-only schema step. Migrations are append-only: once
+// released, an entry must never change; add a new entry instead.
+type migration struct {
+	version int
+	name    string
+	apply   func(ctx context.Context, tx *sql.Tx) error
+}
+
+// migrations lists every schema step known to this binary in ascending order.
+var migrations = []migration{
+	{
+		version: 1,
+		name:    "initial schema",
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			const createSettings = `CREATE TABLE settings (
+				key        TEXT PRIMARY KEY,
+				value      TEXT NOT NULL,
+				updated_at TEXT NOT NULL
+			)`
+			_, err := tx.ExecContext(ctx, createSettings)
+			return err
+		},
+	},
+}
+
+// latestSchemaVersion is the highest migration version this binary supports.
+func latestSchemaVersion() int {
+	if len(migrations) == 0 {
+		return 0
+	}
+	return migrations[len(migrations)-1].version
+}
+
+// Migrate applies every pending schema migration in ascending version order
+// and records each one in schema_migrations. It is idempotent and safe to call
+// on every startup. A database written by a newer binary is rejected rather
+// than downgraded.
+func (s *Store) Migrate(ctx context.Context) error {
+	if s == nil || s.db == nil {
+		return errors.New("storage: store is not open")
+	}
+
+	const createMigrations = `CREATE TABLE IF NOT EXISTS schema_migrations (
+		version    INTEGER PRIMARY KEY,
+		name       TEXT NOT NULL,
+		applied_at TEXT NOT NULL
+	)`
+	if _, err := s.db.ExecContext(ctx, createMigrations); err != nil {
+		return fmt.Errorf("storage: create schema_migrations: %w", err)
+	}
+
+	var current int
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&current); err != nil {
+		return fmt.Errorf("storage: read schema version: %w", err)
+	}
+	if latest := latestSchemaVersion(); current > latest {
+		return fmt.Errorf("storage: database schema version %d is newer than the supported version %d", current, latest)
+	}
+
+	for _, m := range migrations {
+		if err := s.applyMigration(ctx, m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// applyMigration runs a single migration in its own transaction. The
+// schema_migrations row is re-checked inside the transaction because
+// _txlock=immediate serialises concurrent migrators: a second process that
+// raced past the pre-check observes the committed row and does nothing.
+func (s *Store) applyMigration(ctx context.Context, m migration) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("storage: begin migration %d (%s): %w", m.version, m.name, err)
+	}
+	defer func() {
+		_ = tx.Rollback() // No-op after a successful Commit.
+	}()
+
+	var applied int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = ?`, m.version).Scan(&applied); err != nil {
+		return fmt.Errorf("storage: check migration %d (%s): %w", m.version, m.name, err)
+	}
+	if applied > 0 {
+		return nil
+	}
+
+	if err := m.apply(ctx, tx); err != nil {
+		return fmt.Errorf("storage: apply migration %d (%s): %w", m.version, m.name, err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)`,
+		m.version, m.name, time.Now().UTC().Format(timestampLayout),
+	); err != nil {
+		return fmt.Errorf("storage: record migration %d (%s): %w", m.version, m.name, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("storage: commit migration %d (%s): %w", m.version, m.name, err)
+	}
+	return nil
+}

@@ -1,0 +1,119 @@
+openapi: 3.1.0
+info:
+  title: TunFlow API
+  version: 0.1.0
+  summary: TunFlow Controller API
+  description: |
+    Initial TunFlow Controller contract for the development baseline.
+
+    The API is versioned under `/api/v1` and is served on the local loopback
+    interface by default. Authentication, interface lifecycle, subscriptions,
+    core updates, topology orchestration and monitoring endpoints will be added
+    as those modules are implemented.
+  license:
+    name: MIT
+    url: https://opensource.org/licenses/MIT
+servers:
+  - url: /
+    description: Same origin as the TunFlow WebUI
+tags:
+  - name: System
+    description: Process health and build information
+# Authentication is not part of the development baseline. The API binds to
+# loopback by default and must not be exposed to untrusted networks.
+security: []
+paths:
+  /api/v1/health:
+    get:
+      tags:
+        - System
+      operationId: getHealth
+      summary: Controller liveness
+      description: Returns a success response when the TunFlow Controller HTTP process is running.
+      responses:
+        "200":
+          description: Controller is running
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /api/v1/system/info:
+    get:
+      tags:
+        - System
+      operationId: getSystemInfo
+      summary: Controller build and platform information
+      responses:
+        "200":
+          description: Build and runtime information
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemInfo"
+components:
+  schemas:
+    Health:
+      type: object
+      required:
+        - status
+        - name
+        - version
+        - time
+      properties:
+        status:
+          type: string
+          const: ok
+        name:
+          type: string
+          const: tunflow
+        version:
+          type: string
+          description: Controller version
+          examples:
+            - 0.1.0-dev
+        time:
+          type: string
+          format: date-time
+          description: Current time in UTC
+    SystemInfo:
+      type: object
+      required:
+        - name
+        - version
+        - goVersion
+        - os
+        - arch
+        - webUIEmbedded
+        - webUISource
+      properties:
+        name:
+          type: string
+          examples:
+            - tunflow
+        version:
+          type: string
+          examples:
+            - 0.1.0-dev
+        goVersion:
+          type: string
+          description: Go runtime version used to build the Controller
+          examples:
+            - go1.27.5
+        os:
+          type: string
+          examples:
+            - linux
+        arch:
+          type: string
+          examples:
+            - amd64
+        webUIEmbedded:
+          type: boolean
+          description: Whether the WebUI assets were compiled into this binary
+        webUISource:
+          type: string
+          enum:
+            - disk
+            - embedded
+            - none
+          description: Where the running Controller serves the WebUI from

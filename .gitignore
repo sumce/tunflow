@@ -1,0 +1,44 @@
+# Local toolchains, downloads and scratch files
+.cache/
+.tools/
+.tmp/
+*.log
+
+# Go build output and test artifacts
+/bin/
+/dist/
+/tunflow
+/tunflow.exe
+*.test
+*.out
+coverage.*
+
+# Web dependencies and build output
+/web/node_modules/
+/web/dist/
+/web/.vite/
+/web/coverage/
+/web/*.tsbuildinfo
+
+# Local TunFlow runtime data
+/data/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# OpenWrt SDK output
+/openwrt/bin/
+/openwrt/build_dir/
+/openwrt/staging_dir/
+/openwrt/.config*
+
+# Editors and operating systems
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db

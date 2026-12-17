@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <meta
+      name="description"
+      content="TunFlow — 面向 OpenWrt 的多虚拟接口代理管理与网络编排平台"
+    />
+    <meta name="theme-color" content="#060b15" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f3f6fb" media="(prefers-color-scheme: light)" />
+    <title>TunFlow</title>
+    <script>
+      // Apply the persisted theme before first paint to avoid a light/dark flash.
+      // Keep the storage key in sync with src/lib/preferences.ts.
+      (function () {
+        try {
+          var raw = localStorage.getItem('tunflow.web.preferences')
+          var persisted = raw ? JSON.parse(raw) : null
+          var theme = persisted && persisted.state && persisted.state.theme
+          var systemDark = window.matchMedia('(prefers-color-scheme: dark)').matches
+          var dark = theme === 'dark' || ((!theme || theme === 'system') && systemDark)
+          var root = document.documentElement
+          root.classList.toggle('dark', dark)
+          root.classList.toggle('light', !dark)
+          root.dataset.theme = dark ? 'dark' : 'light'
+          root.style.colorScheme = dark ? 'dark' : 'light'
+        } catch (error) {
+          // Ignore storage or parsing failures; the app applies the theme after boot.
+        }
+      })()
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

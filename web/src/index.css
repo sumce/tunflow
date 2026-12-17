@@ -1,0 +1,303 @@
+@import "tailwindcss";
+
+/* Class-based dark mode (html.dark), driven by the persisted theme preference. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-accent-contrast: var(--accent-contrast);
+  --color-accent-soft: var(--accent-soft);
+  --color-indigo: var(--indigo);
+  --color-indigo-soft: var(--indigo-soft);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --font-sans:
+    "Inter", "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui,
+    -apple-system, "Segoe UI", sans-serif;
+  --font-mono:
+    "JetBrains Mono", "SFMono-Regular", "Cascadia Code", Consolas, "Liberation Mono", monospace;
+}
+
+@theme {
+  --animate-fade-in: fade-in 0.24s ease-out both;
+  --animate-slide-up: slide-up 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-overlay-in: overlay-in 0.2s ease-out both;
+  --animate-drawer-in: drawer-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes slide-up {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes overlay-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes drawer-in {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(0);
+    }
+  }
+}
+
+:root {
+  color-scheme: light;
+
+  --background: #f3f6fb;
+  --surface: #ffffff;
+  --surface-2: #eef3f9;
+  --surface-3: #e4ebf4;
+  --border: #d9e2ee;
+  --border-strong: #bfcddf;
+  --foreground: #0c1626;
+  --muted: #52627a;
+  --faint: #6b7a90;
+
+  --accent: #0e7490;
+  --accent-strong: #155e75;
+  --accent-contrast: #ffffff;
+  --accent-soft: rgb(8 145 178 / 0.09);
+  --indigo: #4f46e5;
+  --indigo-soft: rgb(79 70 229 / 0.08);
+  --success: #047857;
+  --success-soft: rgb(5 150 105 / 0.1);
+  --warning: #b45309;
+  --warning-soft: rgb(217 119 6 / 0.1);
+  --danger: #be123c;
+  --danger-soft: rgb(225 29 72 / 0.08);
+
+  --ambient-accent: rgb(8 145 178 / 0.1);
+  --ambient-indigo: rgb(79 70 229 / 0.08);
+  --grid-line: rgb(15 23 42 / 0.045);
+}
+
+.dark {
+  color-scheme: dark;
+
+  --background: #060b15;
+  --surface: #0b1322;
+  --surface-2: #101a2c;
+  --surface-3: #152238;
+  --border: #1b2940;
+  --border-strong: #2a3d5e;
+  --foreground: #e8effa;
+  --muted: #94a5bf;
+  --faint: #7b8ca6;
+
+  --accent: #22d3ee;
+  --accent-strong: #67e8f9;
+  --accent-contrast: #052c36;
+  --accent-soft: rgb(34 211 238 / 0.1);
+  --indigo: #818cf8;
+  --indigo-soft: rgb(129 140 248 / 0.12);
+  --success: #34d399;
+  --success-soft: rgb(52 211 153 / 0.12);
+  --warning: #fbbf24;
+  --warning-soft: rgb(251 191 36 / 0.12);
+  --danger: #fb7185;
+  --danger-soft: rgb(251 113 133 / 0.12);
+
+  --ambient-accent: rgb(34 211 238 / 0.11);
+  --ambient-indigo: rgb(99 102 241 / 0.12);
+  --grid-line: rgb(148 163 184 / 0.06);
+}
+
+@layer base {
+  *,
+  ::before,
+  ::after {
+    border-color: var(--border);
+  }
+
+  html {
+    background-color: var(--background);
+    -webkit-text-size-adjust: 100%;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    min-height: 100dvh;
+    background-color: transparent;
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* Restrained network-tool ambience: faint grid plus two soft accent glows. */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background-image:
+      radial-gradient(56rem 38rem at 88% -10%, var(--ambient-accent), transparent 68%),
+      radial-gradient(46rem 34rem at -8% 106%, var(--ambient-indigo), transparent 66%),
+      linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+    background-size:
+      auto,
+      auto,
+      44px 44px,
+      44px 44px;
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      rgb(0 0 0 / 0.95),
+      rgb(0 0 0 / 0.55) 55%,
+      rgb(0 0 0 / 0.25)
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      rgb(0 0 0 / 0.95),
+      rgb(0 0 0 / 0.55) 55%,
+      rgb(0 0 0 / 0.25)
+    );
+  }
+
+  ::selection {
+    background-color: rgb(34 211 238 / 0.28);
+    color: var(--foreground);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  button,
+  a {
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+@layer components {
+  .eyebrow {
+    @apply text-[11px] font-semibold uppercase tracking-[0.18em] text-faint;
+  }
+
+  .focus-ring {
+    @apply outline-none focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background;
+  }
+}
+
+@media (min-width: 640px) {
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-strong);
+    background-clip: content-box;
+    border: 3px solid transparent;
+    border-radius: 999px;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * React Flow (topology schematic) integration
+ * Kept unlayered so these rules reliably win over the library theme and
+ * utility defaults regardless of CSS import order.
+ * ------------------------------------------------------------------------- */
+
+.tf-flow .react-flow,
+.tf-flow .react-flow__background {
+  --xy-background-color: transparent;
+  background-color: transparent;
+}
+
+/* The schematic node component draws its own card. */
+.tf-flow .react-flow__node-schematic {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  cursor: default;
+}
+
+/* Handles only anchor edges; they are intentionally invisible. */
+.tf-flow .react-flow__handle.tf-handle {
+  width: 4px;
+  height: 4px;
+  min-width: 4px;
+  min-height: 4px;
+  border: 0;
+  background: transparent;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.tf-flow .react-flow__controls {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 30px -16px rgb(0 0 0 / 0.45);
+}
+
+.tf-flow .react-flow__controls-button {
+  width: 28px;
+  height: 28px;
+  border-bottom-color: var(--border);
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.tf-flow .react-flow__controls-button:hover {
+  background: var(--surface-2);
+  color: var(--foreground);
+}
+
+.tf-flow .react-flow__controls-button:last-child {
+  border-bottom: none;
+}
+
+.tf-flow .react-flow__attribution {
+  background: transparent;
+}
+
+.tf-flow .react-flow__attribution a {
+  color: var(--faint);
+}

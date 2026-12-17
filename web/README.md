@@ -1,0 +1,160 @@
+# TunFlow WebUI
+
+TunFlow 的 Web 管理界面：面向 OpenWrt 的多虚拟接口代理管理与网络编排平台的控制台。本目录是独立的 Vite 前端工程，构建产物位于 `web/dist`，由 Go Controller 通过 `embed` 嵌入为单二进制静态资源。
+
+> 当前阶段：**开发基线 v0.1（M0）**。WebUI 骨架、主题/语言偏好与 Controller 健康检查已可用；虚拟接口、订阅、节点与策略、监控诊断均为明确标注的“规划中”占位页；网络编排页只包含明确标注的静态架构示意图。界面**不展示任何模拟的接口、订阅、节点或流量数据**。
+
+## 技术栈
+
+| 领域 | 选型 |
+| --- | --- |
+| 框架 | React 19 + TypeScript 7（`strict`） |
+| 构建 | Vite 8（`@vitejs/plugin-react`） |
+| 样式 | Tailwind CSS v4（`@tailwindcss/vite`，CSS-first 配置） |
+| 组件原语 | Radix UI（Dialog、Dropdown Menu、Tooltip） |
+| 图标 | Lucide（`lucide-react`） |
+| 状态 | Zustand（偏好持久化到 `localStorage`） |
+| 路由 | React Router 7（`BrowserRouter`） |
+| 关系图 | `@xyflow/react`（React Flow） |
+| 图表 | ECharts（已安装，供后续监控诊断模块使用，当前未引入运行时） |
+| 工具 | `clsx` + `tailwind-merge`、`oxlint` |
+
+## 环境要求
+
+- Node.js 24+（本地验证使用 Node `v26.14.0`、npm `11.21.3`；Vite 8 要求 Node 20.19+ / 22.12+，建议按仓库根 README 使用 Node 24+）
+- npm（前端依赖由 `web/package-lock.json` 锁定）
+- Windows PowerShell 禁止执行 `.ps1` 脚本时，请使用 `npm.cmd` 代替 `npm`（例如 `npm.cmd run dev`）
+
+## 快速开始
+
+```sh
+cd web
+npm.cmd install
+npm.cmd run dev
+```
+
+打开 <http://localhost:5173>。开发服务器把 `/api` 代理到 `http://127.0.0.1:8080`（Go Controller 默认监听地址）。请先启动 Controller（根目录 `go run ./cmd/tunflow`）；Controller 未启动时概览页会如实显示“Controller 离线”及错误原因，这是预期行为。
+
+常用脚本：
+
+| 命令 | 说明 |
+| --- | --- |
+| `npm.cmd run dev` | 启动 Vite 开发服务器（5173，`/api` 代理到 `127.0.0.1:8080`，已开启 WS 代理） |
+| `npm.cmd run build` | `tsc -b && vite build`，类型检查并输出 `web/dist` |
+| `npm.cmd run lint` | 使用 `oxlint` 检查（等价 ESLint 的轻量 lint 配置，见 `.oxlintrc.json`） |
+| `npm.cmd run typecheck` | 仅执行 `tsc -b` 类型检查 |
+| `npm.cmd run preview` | 预览 `web/dist`（4173，同样代理 `/api`，支持 SPA 路由回退） |
+
+## 路由与页面
+
+| 路由 | 页面 | 当前状态 |
+| --- | --- | --- |
+| `/` | 概览 | **可用**：Controller 健康检查（真实 `/api/v1/health` 响应）、模块入口、开发阶段说明 |
+| `/interfaces` | 虚拟接口 | 规划中：展示来自架构文档的计划能力，无模拟数据 |
+| `/subscriptions` | 订阅 | 规划中：同上 |
+| `/nodes` | 节点与策略 | 规划中：同上 |
+| `/topology` | 网络编排 | **示意预览**：明确标注的 React Flow 静态架构示意图（非真实拓扑） |
+| `/diagnostics` | 监控诊断 | 规划中：同上 |
+| `/settings` | 设置 | **可用**：主题（浅色/深色/跟随系统）、语言（简体中文/English）、版本与项目信息 |
+| `*` | 404 | 未匹配路径提示，可返回概览 |
+
+导航分组：工作台（概览）、网络（虚拟接口、订阅、节点与策略、网络编排）、运维（监控诊断、设置）。桌面端为固定侧边栏，移动端为 Radix Dialog 抽屉（焦点陷阱、Esc 关闭、点击链接后自动关闭）。
+
+## 目录结构
+
+```text
+web/
+├── embed.go / embed_stub.go     # Go 嵌入入口（非本任务范围，请勿在前端改动中修改）
+├── index.html                   # 入口 HTML；含避免主题闪烁的首屏内联脚本
+├── public/favicon.svg           # 站点图标
+├── src/
+│   ├── main.tsx                 # 挂载 React、应用首屏主题、引入样式
+│   ├── App.tsx                  # Tooltip Provider、路由表、健康检查轮询、懒加载 Topology
+│   ├── index.css                # Tailwind v4 主题变量、浅/深色 token、动画、React Flow 覆盖样式
+│   ├── i18n/                    # 轻量词典（zh-CN 默认 / en-US），键类型由 zh-CN 约束
+│   ├── lib/                     # api、主题、导航、格式化、健康状态映射等纯逻辑
+│   ├── store/                   # Zustand：preferences（持久化）、health（运行时）
+│   ├── hooks/                   # useTheme、useHealthPolling、useDocumentMeta、useMediaQuery
+│   ├── components/
+│   │   ├── layout/              # AppShell、Sidebar、MobileNav、Topbar、菜单、BrandMark
+│   │   ├── ui/                  # Button、Badge、IconTile、Panel、PageHeader
+│   │   ├── health/              # ControllerHealthCard、ControllerStatusBadge
+│   │   ├── topology/            # SchematicFlow（React Flow 自定义节点与静态边）
+│   │   └── pages/               # PlannedModulePage（规划中模块的诚实占位模板）
+│   └── pages/                   # 各路由页面
+├── .oxlintrc.json               # oxlint 配置（react / typescript / oxc 插件）
+├── vite.config.ts               # React + Tailwind 插件、`__WEBUI_VERSION__`、dev/preview 代理
+├── tsconfig*.json               # 严格模式 TypeScript 项目引用
+└── package.json / package-lock.json
+```
+
+## 关键实现
+
+### 主题与语言偏好
+
+- 状态集中在 `src/store/preferences.ts`，通过 Zustand `persist` 写入 `localStorage` 键 `tunflow.web.preferences`（`{ state: { theme, locale }, version: 1 }`）。
+- 默认值：`theme = "dark"`（深色优先）、`locale = "zh-CN"`。
+- 主题解析：`light` / `dark` 直接生效；`system` 跟随 `prefers-color-scheme`，并监听系统外观变化。`src/lib/theme.ts` 同时在 `<html>` 上设置 `.dark` / `.light`、`data-theme` 与 `color-scheme`，兼顾 Tailwind token、原生控件与 React Flow 的 `light-dark()`。
+- `index.html` 中的内联脚本在首屏绘制前读取同一 `localStorage` 键，避免深浅色闪烁；`main.tsx` 在首次渲染前再同步一次真实状态。
+- 所有可见文案均来自 `src/i18n/messages/zh-CN.ts` 与 `en-US.ts` 两份词典；`en-US` 受 `Record<MessageKey, string>` 约束，漏翻或多余键会在 `tsc` 阶段报错。`<html lang>` 与页面 `title` 随语言和路由更新。
+
+### Controller 健康检查
+
+- 请求：`GET /api/v1/health`，5 秒超时，`cache: "no-store"`。
+- 预期响应：`{ "status": "ok", "name": "tunflow", "version": "...", "time": "..." }`。
+- 状态语义：仅当 HTTP 成功、响应结构合法、`name === "tunflow"` 且 `status === "ok"` 时显示**在线**；`status` 为其他值显示离线并提示“非健康状态”；HTTP 错误、超时、网络错误、响应非法分别显示对应的本地化错误说明；首次请求完成前显示**连接中**。字段缺失时元数据展示 `—`，不会编造版本或时间。
+- 轮询：进入页面时立即检查，之后每 15 秒检查一次（仅在页面可见时），页面重新可见或网络恢复（`online` 事件）时也会刷新；概览卡片提供“重新检查”。
+- 状态保存在 `src/store/health.ts`，由顶栏状态胶囊、概览健康卡片和设置页共享；请求竞态通过递增序号与 `AbortController` 处理。
+
+### 网络编排（示意图）
+
+- `/topology` 使用 `@xyflow/react` 渲染固定的架构关系：`LAN 设备 → nftables 分类 → 策略路由 → TUN 设备 → Mihomo TUN Listener → 出口策略 → 上游节点 / DIRECT`。
+- 页面顶部、画布标题与徽标均明确标注“示意图 / 静态示意图 / 非实时拓扑”，并说明节点与连线不代表 Controller 的实际接口、路由或节点状态；页面底部列出真实拓扑的接入计划。
+- 节点位置固定、不可拖拽/连接/选择；支持缩放与平移（滚轮不劫持页面滚动）。桌面端为两行蛇形布局，窄屏（`< 640px`）自动切换为纵向排列以保持可读。
+- Topology 页面及其 React Flow 依赖通过 `React.lazy` 懒加载，不进入首屏主包。
+
+### ECharts
+
+`echarts` 已按需求安装并保留在 `dependencies` 中，供后续监控诊断模块接入；当前没有页面导入它，因此不会进入构建产物。
+
+### 样式与可访问性
+
+- Tailwind v4 CSS-first 配置；语义化 token（`--background`、`--surface`、`--border`、`--foreground`、`--accent`、`--indigo` 等）定义在 `src/index.css` 的 `:root` 与 `.dark` 中，通过 `@theme inline` 暴露为工具类；强调色为青色（cyan）+ 靛蓝（indigo），背景为轻量网格 + 柔和径向渐变。
+- 不使用外部字体/CDN，字体栈为系统字体 + 中文回退，适合路由器离线环境。
+- 可访问性：跳转到主要内容链接、语义化标题层级、`aria-label`/`aria-live` 状态播报、可见焦点环、原生单选控件承载主题/语言选项、Radix Dialog 的焦点管理与关闭语义、图表的屏幕阅读器说明。
+
+## 构建与嵌入
+
+```sh
+cd web
+npm.cmd run build          # 产物：web/dist/index.html、web/dist/assets/*
+cd ..
+go build -tags embedweb -o bin/tunflow ./cmd/tunflow
+```
+
+- `web/embed.go`（`-tags embedweb`）通过 `//go:embed all:dist` 嵌入构建产物；`web/dist` 已在根 `.gitignore` 中忽略，因此源码仓库不提交构建产物。
+- 资源使用站点根路径（`base: "/"`），由 Controller 在 `/` 提供；API 与健康检查使用同源相对路径 `/api/...`。
+- **History 路由注意点**：WebUI 使用 `BrowserRouter`，`/interfaces`、`/topology` 等是真实路径。Go 侧静态资源服务必须把未知的非 `/api` 路径回退到 `index.html`（SPA fallback），否则刷新或直接访问深链会 404。`vite preview` 已内置该回退，本地预览可直接验证。
+
+## 验证记录
+
+以下为本次基线搭建时在 `web/` 下执行并通过的验证：
+
+| 命令 / 检查 | 结果 |
+| --- | --- |
+| `npm.cmd run lint` | 通过：48 个文件，0 errors / 0 warnings（oxlint，116 条规则） |
+| `npm.cmd run typecheck` | 通过：`tsc -b` 无错误（`strict`、`noUnusedLocals`、`erasableSyntaxOnly` 等） |
+| `npm.cmd run build` | 通过：`web/dist` 生成；主包约 467 kB（gzip 148 kB）、Topology 懒加载块约 256 kB（gzip 87 kB）、CSS 约 56 kB（gzip 10 kB）；退出码 0 |
+| `npm.cmd run dev` + mock `/api/v1/health` | `/api` 代理到 `127.0.0.1:8080` 返回 200，SPA 路由返回 HTML；开发模式无 Vite 错误覆盖层、无控制台错误 |
+| `npm.cmd run preview` + mock health | `/`、`/interfaces`（SPA fallback）与 `/api/v1/health` 均返回 200 |
+| 无头 Edge（CDP）交互巡检 | 深浅色/跟随系统切换、简体中文/English 切换、偏好跨刷新持久化、移动端抽屉开关与路由跳转、Controller 在线/离线状态、重新检查、Tooltip、React Flow 7 节点/6 连线渲染均正常；无 JS 异常或应用级控制台错误 |
+
+> 构建时 Vite/rolldown 会输出一条来自依赖 `react-compiler-runtime` 的 `"use no memo"` 模块级指令警告（`@xyflow/react` 的传递依赖），不影响构建结果与运行时；`npm run build` 退出码为 0。
+
+## 已知事项与后续
+
+- 认证、CSRF 与 LAN 暴露防护由 Controller/反向代理负责（见 `docs/architecture.md` 安全模型）；WebUI 当前不包含登录态。
+- 除概览健康检查外，其余业务 API 尚未由 Controller 提供；对应页面保持“规划中”并仅展示计划能力，待 API 与 OpenAPI 契约就绪后接入真实数据。
+- 真实拓扑数据、监控指标与 ECharts 图表将在 M2/M4 阶段接入；当前路由与模块入口已预留。
+- 主题/语言偏好仅保存在当前浏览器 `localStorage`，不会同步到 Controller（M0 范围）。
+- 依赖版本以 `web/package-lock.json` 为准；升级主版本（尤其是 TypeScript、Vite、Tailwind、React Flow）时请重新执行 `npm.cmd run lint`、`npm.cmd run typecheck`、`npm.cmd run build` 并回归交互巡检。

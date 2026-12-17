@@ -1,0 +1,80 @@
+#!/bin/sh /etc/rc.common
+#
+# SPDX-License-Identifier: MIT
+#
+# TunFlow procd init script.
+#
+# Service-level settings live in /etc/config/tunflow. Business state (virtual
+# interfaces, subscriptions, revisions, ...) lives in TunFlow's SQLite database
+# under the configured data_dir and is managed through the Controller API.
+# The WebUI is embedded in /usr/bin/tunflow.
+#
+# NOTE: this script is part of the unverified OpenWrt packaging draft; see
+# openwrt/README.md. It has not yet been exercised on a real OpenWrt device.
+
+USE_PROCD=1
+
+# Start after networking and firewall are up; stop before they go down.
+START=95
+STOP=10
+
+PROG=/usr/bin/tunflow
+CONFIG_NAME=tunflow
+DEFAULT_LISTEN=127.0.0.1:8080
+DEFAULT_DATA_DIR=/srv/tunflow
+
+start_service() {
+	local enabled listen data_dir
+
+	config_load "$CONFIG_NAME"
+	config_get_bool enabled main enabled 1
+	if [ "$enabled" != "1" ]; then
+		# Disabled in UCI: leave the service stopped. `stop` still works.
+		return 0
+	fi
+
+	config_get listen main listen "$DEFAULT_LISTEN"
+	config_get data_dir main data_dir "$DEFAULT_DATA_DIR"
+
+	[ -n "$listen" ] || {
+		logger -t tunflow "listen must not be empty"
+		return 1
+	}
+	[ -n "$data_dir" ] || {
+		logger -t tunflow "data_dir must not be empty"
+		return 1
+	}
+
+	# The SQLite database and downloaded Mihomo cores live here. Create the
+	# directory with restrictive permissions. The service runs as root because
+	# TUN devices, policy routing and nftables require it.
+	mkdir -p "$data_dir" || {
+		logger -t tunflow "failed to create data_dir: $data_dir"
+		return 1
+	}
+	chmod 0700 "$data_dir" 2>/dev/null || true
+
+	procd_open_instance
+	procd_set_param command "$PROG" -listen "$listen" -data-dir "$data_dir"
+	procd_set_param file /etc/config/tunflow
+	# procd's default respawn policy: 3600s threshold, 5s timeout, 5 retries.
+	procd_set_param respawn
+	# Give the controller time to shut down gracefully and close SQLite.
+	procd_set_param term_timeout 10
+	procd_set_param limits nofile="4096 4096"
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+reload_service() {
+	# TunFlow has no SIGHUP-style reload yet; a restart is the safe way to
+	# apply listen/data_dir changes. Runtime state is persisted in SQLite.
+	stop
+	start
+}
+
+service_triggers() {
+	# `uci commit tunflow` emits config.change; reload the service.
+	procd_add_reload_trigger "$CONFIG_NAME"
+}

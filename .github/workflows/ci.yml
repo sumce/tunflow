@@ -1,0 +1,132 @@
+name: CI
+
+# Runs on every push and pull request. This workflow only validates the
+# repository: it does not publish releases, sign packages or use secrets.
+# OpenWrt SDK packaging is intentionally not part of CI yet; see
+# openwrt/README.md for the current status and manual SDK verification steps.
+on:
+  push:
+  pull_request:
+
+# Least privilege: every job only needs read access to the repository.
+permissions:
+  contents: read
+
+# Superseded pull request runs are cancelled; pushes are allowed to finish so
+# that branch history always has a complete result.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  web:
+    name: WebUI (Node 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build
+        run: npm run build
+
+      # `path` is resolved against the repository root, not the job's default
+      # working directory. The artifact is consumed by the embedded-binary job.
+      - name: Upload WebUI build
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+          retention-days: 7
+
+  go:
+    name: Go (version from go.mod)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # Keep the whole pipeline CGO-free, matching the OpenWrt delivery goal
+      # and the modernc.org/sqlite driver.
+      CGO_ENABLED: '0'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Test
+        run: go test ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Build controller
+        run: go build ./cmd/tunflow
+
+  embedded-binary:
+    name: Embedded binary (linux/amd64)
+    # Waits for the WebUI artifact and for the Go checks. Depending on `go` as
+    # well as `web` avoids publishing a binary when tests/vet/build fail.
+    needs: [web, go]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      # Download the `web-dist` artifact directly into web/dist, which is where
+      # web/embed.go expects the embedded assets (`//go:embed all:dist`).
+      - name: Download WebUI build
+        uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Verify WebUI assets
+        run: |
+          test -f web/dist/index.html
+          ls -la web/dist
+
+      - name: Build single binary with embedded WebUI
+        run: CGO_ENABLED=0 go build -tags embedweb -o bin/tunflow ./cmd/tunflow
+
+      - name: Verify binary
+        run: |
+          test -x bin/tunflow
+          file bin/tunflow
+
+      # Zip artifacts do not preserve the executable bit; run `chmod +x` on the
+      # downloaded file if it is executed directly.
+      - name: Upload binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: tunflow-linux-amd64
+          path: bin/tunflow
+          if-no-files-found: error
+          retention-days: 7

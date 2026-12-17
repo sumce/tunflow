@@ -60,8 +60,8 @@ apk del tunflow
 
 1. 构建当前分支的 WebUI，刷新 `openwrt/files/tunflow-web-dist-0.1.0-alpha.1.tar.gz`；
 2. 下载官方 OpenWrt **25.12.6 x86_64 SDK**；
-3. 安装 packages feed，复制 `openwrt/` 为 SDK 包定义；
-4. 执行 `make package/tunflow/compile`；
+3. 使用 `actions/setup-go` 提供 Go 1.27.5（SDK packages feed 的 Go 1.27.1 低于本项目 `go.mod` 要求），复制 `openwrt/` 为 SDK 包定义；
+4. 在 SDK 中执行 `make package/tunflow/compile`；
 5. 将生成的 `.apk` 与 `sha256sums` 上传为 Artifact。
 
 源码固定到 M1/MVP 代码提交 `27f850bac89f4040afb9aa19edea392d3d9ce848`（`PKG_SOURCE`/`PKG_HASH` 在 Makefile 中）；`web/dist` 归档需与该提交的 Web 源码一致。

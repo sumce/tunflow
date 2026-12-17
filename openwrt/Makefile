@@ -26,30 +26,22 @@ PKG_LICENSE:=MIT
 PKG_LICENSE_FILES:=LICENSE
 PKG_MAINTAINER:=TunFlow contributors
 
-PKG_BUILD_DEPENDS:=golang1.27/host
 PKG_BUILD_PARALLEL:=1
 PKG_BUILD_FLAGS:=no-mips16
 
-# OpenWrt's Go helpers are provided by the packages feed.
-GO_PACKAGE_MK:=$(TOPDIR)/feeds/packages/lang/golang/golang-package.mk
-ifeq ($(wildcard $(GO_PACKAGE_MK)),)
-  $(error $(GO_PACKAGE_MK) not found; run "./scripts/feeds update packages && ./scripts/feeds install -a -p packages" in the SDK first)
-endif
-
-GO_PKG:=github.com/sumce/tunflow
-GO_PKG_BUILD_PKG:=github.com/sumce/tunflow/cmd/tunflow
-GO_PKG_TAGS:=embedweb
-GO_PKG_LDFLAGS_X:=main.version=$(PKG_VERSION)
-
 include $(INCLUDE_DIR)/package.mk
-include $(GO_PACKAGE_MK)
+
+# The OpenWrt 25.12 packages feed ships Go 1.27.1 while this repository
+# requires Go 1.27.5. The build therefore uses the host Go selected by CI (or
+# any Go >= 1.27.5 in PATH); the OpenWrt SDK still produces the package.
+TUNFLOW_GO?=go
 
 define Package/tunflow
   SECTION:=net
   CATEGORY:=Network
   TITLE:=TunFlow single-interface TUN proxy manager
   URL:=https://github.com/sumce/tunflow
-  DEPENDS:=$(GO_ARCH_DEPENDS) +ca-bundle +firewall4 +ip-full +kmod-tun
+  DEPENDS:=+ca-bundle +firewall4 +ip-full +kmod-tun
 endef
 
 define Package/tunflow/description
@@ -78,9 +70,17 @@ define Build/Prepare
 	}
 endef
 
+define Build/Compile
+	cd $(PKG_BUILD_DIR) && \
+		CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+		$(TUNFLOW_GO) build -trimpath -buildvcs=false -tags embedweb \
+			-ldflags "-s -w -X main.version=$(PKG_VERSION)" \
+			-o tunflow ./cmd/tunflow
+endef
+
 define Package/tunflow/install
 	$(INSTALL_DIR) $(1)/usr/bin
-	$(INSTALL_BIN) $(GO_PKG_BUILD_BIN_DIR)/tunflow $(1)/usr/bin/tunflow
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/tunflow $(1)/usr/bin/tunflow
 
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) ./files/tunflow.init $(1)/etc/init.d/tunflow

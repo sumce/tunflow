@@ -48,6 +48,15 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
 
+      - name: Set up host Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Resolve host Go path
+        run: echo "TUNFLOW_GO=$(command -v go)" >> "$GITHUB_ENV"
+
       - name: Build WebUI
         working-directory: web
         run: |
@@ -72,12 +81,6 @@ jobs:
           curl -fL --retry 3 -o /tmp/openwrt-sdk.tar.zst "$SDK_URL"
           mkdir -p /tmp/openwrt-sdk
           tar --zstd -xf /tmp/openwrt-sdk.tar.zst -C /tmp/openwrt-sdk --strip-components=1
-
-      - name: Install packages feed
-        working-directory: /tmp/openwrt-sdk
-        run: |
-          ./scripts/feeds update packages
-          ./scripts/feeds install -a -p packages
 
       - name: Build TunFlow APK
         working-directory: /tmp/openwrt-sdk

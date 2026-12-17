@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 
 	"github.com/sumce/tunflow/internal/core"
 )
@@ -25,7 +26,7 @@ const maxArtifactCount = 16
 // Anything else inside the staging directory, including names that merely start
 // with "core-" or end with ".tmp", is not owned by this module.
 var stagingFileNamePattern = regexp.MustCompile(
-	`^` + regexp.QuoteMeta(stagingFilePrefix) + `[0-9]+` + regexp.QuoteMeta(stagingFileSuffix) + `$`,
+	`^` + regexp.QuoteMeta(stagingFilePrefix) + `(0|[1-9][0-9]{0,9})` + regexp.QuoteMeta(stagingFileSuffix) + `$`,
 )
 
 // isOwnedStagingFileName reports whether name is a staging file name this
@@ -33,7 +34,12 @@ var stagingFileNamePattern = regexp.MustCompile(
 // the staging directory (for example "core-notes.tmp" or "notes.txt") must
 // never be classified as a leftover download.
 func isOwnedStagingFileName(name string) bool {
-	return stagingFileNamePattern.MatchString(name)
+	match := stagingFileNamePattern.FindStringSubmatch(name)
+	if len(match) != 2 {
+		return false
+	}
+	_, err := strconv.ParseUint(match[1], 10, 32)
+	return err == nil
 }
 
 // isOwnedArtifactName reports whether a file called name directly inside

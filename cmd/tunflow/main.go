@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/sumce/tunflow/internal/core"
+	iface "github.com/sumce/tunflow/internal/interface"
 	"github.com/sumce/tunflow/internal/server"
 	"github.com/sumce/tunflow/internal/storage"
 	"github.com/sumce/tunflow/web"
@@ -78,7 +79,8 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	listen := flags.String("listen", envOrDefault("TUNFLOW_LISTEN", defaultListen), "HTTP listen address (env TUNFLOW_LISTEN)")
 	webDir := flags.String("web-dir", envOrDefault("TUNFLOW_WEB_DIR", ""), "directory containing a built WebUI; overrides embedded assets (env TUNFLOW_WEB_DIR)")
-	dataDir := flags.String("data-dir", envOrDefault("TUNFLOW_DATA_DIR", defaultDataDir), "directory for the SQLite database (env TUNFLOW_DATA_DIR)")
+	dataDir := flags.String("data-dir", envOrDefault("TUNFLOW_DATA_DIR", defaultDataDir), "directory for the SQLite database and verified core archives (env TUNFLOW_DATA_DIR)")
+	runtimeDir := flags.String("runtime-dir", envOrDefault("TUNFLOW_RUNTIME_DIR", ""), "private directory for extracted Mihomo binaries and runtime config; defaults to <data-dir>/runtime (env TUNFLOW_RUNTIME_DIR)")
 
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -152,6 +154,26 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 		}
 	}()
 
+	interfaceManager, err := iface.NewManager(iface.Options{
+		DB:         store.DB(),
+		DataDir:    *dataDir,
+		RuntimeDir: strings.TrimSpace(*runtimeDir),
+		Artifacts:  coreStore,
+	})
+	if err != nil {
+		return err
+	}
+	if err := interfaceManager.Restore(ctx); err != nil {
+		return fmt.Errorf("restore interfaces: %w", err)
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		if err := interfaceManager.Shutdown(shutdownCtx); err != nil {
+			logger.Error("failed to stop interfaces", "error", err)
+		}
+	}()
+
 	app, err := server.New(server.Options{
 		Version:       version,
 		Logger:        logger,
@@ -160,6 +182,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 		WebUIEmbedded: web.Embedded(),
 		Releases:      resolver,
 		Downloads:     downloads,
+		Interfaces:    interfaceManager,
 	})
 	if err != nil {
 		return err

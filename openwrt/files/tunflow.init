@@ -22,9 +22,10 @@ PROG=/usr/bin/tunflow
 CONFIG_NAME=tunflow
 DEFAULT_LISTEN=127.0.0.1:8080
 DEFAULT_DATA_DIR=/srv/tunflow
+DEFAULT_RUNTIME_DIR=/tmp/tunflow-runtime
 
 start_service() {
-	local enabled listen data_dir
+	local enabled listen data_dir runtime_dir
 
 	config_load "$CONFIG_NAME"
 	config_get_bool enabled main enabled 1
@@ -35,6 +36,7 @@ start_service() {
 
 	config_get listen main listen "$DEFAULT_LISTEN"
 	config_get data_dir main data_dir "$DEFAULT_DATA_DIR"
+	config_get runtime_dir main runtime_dir "$DEFAULT_RUNTIME_DIR"
 
 	[ -n "$listen" ] || {
 		logger -t tunflow "listen must not be empty"
@@ -53,9 +55,20 @@ start_service() {
 		return 1
 	}
 	chmod 0700 "$data_dir" 2>/dev/null || true
+	if [ -n "$runtime_dir" ]; then
+		mkdir -p "$runtime_dir" || {
+			logger -t tunflow "failed to create runtime_dir: $runtime_dir"
+			return 1
+		}
+		chmod 0700 "$runtime_dir" 2>/dev/null || true
+	fi
 
 	procd_open_instance
-	procd_set_param command "$PROG" -listen "$listen" -data-dir "$data_dir"
+	if [ -n "$runtime_dir" ]; then
+		procd_set_param command "$PROG" -listen "$listen" -data-dir "$data_dir" -runtime-dir "$runtime_dir"
+	else
+		procd_set_param command "$PROG" -listen "$listen" -data-dir "$data_dir"
+	fi
 	procd_set_param file /etc/config/tunflow
 	# procd's default respawn policy: 3600s threshold, 5s timeout, 5 retries.
 	procd_set_param respawn

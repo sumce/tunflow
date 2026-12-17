@@ -60,6 +60,10 @@ type Config struct {
 	// Downloads serves the core archive download and artifact endpoints. A
 	// nil value makes those endpoints return 500 internal_error.
 	Downloads core.CoreDownloads
+
+	// Interfaces serves the virtual interface and core runtime endpoints. A
+	// nil value makes those endpoints return 500 internal_error.
+	Interfaces InterfaceService
 }
 
 // HealthResponse is the body returned by GET /api/v1/health.
@@ -121,6 +125,7 @@ type handler struct {
 	releases      core.ReleaseResolver
 	releaseErr    error
 	downloads     core.CoreDownloads
+	interfaces    InterfaceService
 }
 
 func newHandler(cfg Config) *handler {
@@ -140,6 +145,7 @@ func newHandler(cfg Config) *handler {
 		now:           cfg.Now,
 		releases:      cfg.Releases,
 		downloads:     cfg.Downloads,
+		interfaces:    cfg.Interfaces,
 	}
 	if h.releases == nil {
 		resolver, err := core.NewResolver(core.ResolverOptions{})
@@ -171,6 +177,15 @@ func Mount(r chi.Router, cfg Config) {
 		api.Get("/v1/core/downloads/{id}", h.handleGetCoreDownload)
 		api.Post("/v1/core/downloads/{id}/cancel", h.handleCancelCoreDownload)
 		api.Get("/v1/core/artifacts", h.handleListCoreArtifacts)
+		api.Get("/v1/core/runtime", h.handleGetRuntime)
+		api.Post("/v1/core/runtime/prepare", h.handlePrepareRuntime)
+		api.Get("/v1/interfaces", h.handleListInterfaces)
+		api.Post("/v1/interfaces", h.handleCreateInterface)
+		api.Get("/v1/interfaces/{id}", h.handleGetInterface)
+		api.Put("/v1/interfaces/{id}", h.handleUpdateInterface)
+		api.Delete("/v1/interfaces/{id}", h.handleDeleteInterface)
+		api.Post("/v1/interfaces/{id}/start", h.handleStartInterface)
+		api.Post("/v1/interfaces/{id}/stop", h.handleStopInterface)
 	})
 }
 
@@ -355,9 +370,13 @@ func (h *handler) writeResolveError(w http.ResponseWriter, r *http.Request, err 
 // responses carry the Allow header required by RFC 9110.
 func allowedMethods(path string) string {
 	switch path {
-	case "/api/v1/health", "/api/v1/system/info", "/api/v1/core/releases/resolve", "/api/v1/core/artifacts":
+	case "/api/v1/health", "/api/v1/system/info", "/api/v1/core/releases/resolve", "/api/v1/core/artifacts", "/api/v1/core/runtime":
 		return http.MethodGet
+	case "/api/v1/core/runtime/prepare":
+		return http.MethodPost
 	case "/api/v1/core/downloads":
+		return http.MethodGet + ", " + http.MethodPost
+	case "/api/v1/interfaces":
 		return http.MethodGet + ", " + http.MethodPost
 	}
 	if rest, ok := strings.CutPrefix(path, "/api/v1/core/downloads/"); ok && rest != "" {
@@ -369,6 +388,17 @@ func allowedMethods(path string) string {
 		}
 		if !strings.Contains(rest, "/") {
 			return http.MethodGet
+		}
+	}
+	if rest, ok := strings.CutPrefix(path, "/api/v1/interfaces/"); ok && rest != "" {
+		if id, action, isAction := strings.Cut(rest, "/"); isAction {
+			if (action == "start" || action == "stop") && id != "" {
+				return http.MethodPost
+			}
+			return ""
+		}
+		if !strings.Contains(rest, "/") {
+			return http.MethodGet + ", " + http.MethodPut + ", " + http.MethodDelete
 		}
 	}
 	return ""

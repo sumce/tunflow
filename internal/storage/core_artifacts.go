@@ -274,6 +274,44 @@ func (s *CoreStore) GetArtifact(ctx context.Context, version, arch string) (core
 	return record, true, nil
 }
 
+// VerifiedArtifactPath verifies the recorded size and SHA-256 of the archive
+// for version/arch and returns its private path plus metadata. The path is only
+// for internal runtime preparation and is never returned by the public API.
+func (s *CoreStore) VerifiedArtifactPath(ctx context.Context, version, arch string) (string, core.Artifact, error) {
+	if err := validateVersion(version); err != nil {
+		return "", core.Artifact{}, err
+	}
+	if err := validateArch(arch); err != nil {
+		return "", core.Artifact{}, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	record, found, err := s.getArtifactRow(ctx, version, core.TargetOS, arch)
+	if err != nil {
+		return "", core.Artifact{}, err
+	}
+	if !found {
+		return "", core.Artifact{}, fmt.Errorf("storage: verified artifact %s/%s is not available", version, arch)
+	}
+	valid, err := s.verifyArtifactFileLocked(record, true)
+	if err != nil {
+		return "", core.Artifact{}, fmt.Errorf("storage: verify artifact %s/%s: %w", version, arch, err)
+	}
+	if !valid {
+		if err := s.deleteArtifactRowLocked(ctx, record); err != nil {
+			return "", core.Artifact{}, err
+		}
+		return "", core.Artifact{}, fmt.Errorf("storage: verified artifact %s/%s is not valid", version, arch)
+	}
+	path, err := s.artifactFilePath(record)
+	if err != nil {
+		return "", core.Artifact{}, fmt.Errorf("storage: artifact path: %w", err)
+	}
+	return path, record, nil
+}
+
 // ListArtifacts returns only artifacts whose files are still valid, newest
 // downloaded first. Invalid records are removed while listing.
 func (s *CoreStore) ListArtifacts(ctx context.Context) ([]core.Artifact, error) {

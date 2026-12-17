@@ -1,0 +1,879 @@
+package iface
+
+import (
+	"compress/gzip"
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sumce/tunflow/internal/core"
+)
+
+const (
+	timestampLayout          = time.RFC3339
+	maxCoreBinaryBytes       = int64(128 << 20)
+	requiredRuntimeFreeBytes = uint64(64 << 20)
+	runtimeVerifyTimeout     = 10 * time.Second
+	engineStartupTimeout     = 15 * time.Second
+)
+
+type Options struct {
+	DB         *sql.DB
+	DataDir    string
+	RuntimeDir string
+	Artifacts  ArtifactSource
+	Backend    Backend
+	Now        func() time.Time
+}
+
+// Manager owns interface persistence and the lifecycle of the single M1 MVP
+// Shared Engine. All runtime mutations are serialised; the API itself remains
+// loopback-only through the existing write protection.
+type Manager struct {
+	db         *sql.DB
+	dataDir    string
+	runtimeDir string
+	artifacts  ArtifactSource
+	backend    Backend
+	now        func() time.Time
+
+	mu       sync.Mutex
+	runtime  map[string]*runtimeInstance
+	shutdown bool
+}
+
+type runtimeInstance struct {
+	handle   EngineHandle
+	spec     EngineSpec
+	stopping bool
+}
+
+type readyMarker struct {
+	Version string `json:"version"`
+	Arch    string `json:"arch"`
+}
+
+func NewManager(opts Options) (*Manager, error) {
+	if opts.DB == nil {
+		return nil, errors.New("interface: database is required")
+	}
+	if strings.TrimSpace(opts.DataDir) == "" {
+		return nil, errors.New("interface: data directory is required")
+	}
+	if opts.Artifacts == nil {
+		return nil, errors.New("interface: artifact source is required")
+	}
+	absDataDir, err := filepath.Abs(strings.TrimSpace(opts.DataDir))
+	if err != nil {
+		return nil, fmt.Errorf("interface: resolve data directory: %w", err)
+	}
+	runtimeDir := strings.TrimSpace(opts.RuntimeDir)
+	if runtimeDir == "" {
+		runtimeDir = filepath.Join(absDataDir, "runtime")
+	} else {
+		runtimeDir, err = filepath.Abs(runtimeDir)
+		if err != nil {
+			return nil, fmt.Errorf("interface: resolve runtime directory: %w", err)
+		}
+	}
+	backend := opts.Backend
+	if backend == nil {
+		backend = newPlatformBackend()
+	}
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &Manager{
+		db:         opts.DB,
+		dataDir:    filepath.Clean(absDataDir),
+		runtimeDir: filepath.Clean(runtimeDir),
+		artifacts:  opts.Artifacts,
+		backend:    backend,
+		now:        now,
+		runtime:    make(map[string]*runtimeInstance),
+	}, nil
+}
+
+func (m *Manager) List(ctx context.Context) ([]Interface, error) {
+	rows, err := m.db.QueryContext(ctx, `SELECT id, name, source_ip, socks5_host, socks5_port,
+		socks5_username, socks5_password, state, last_error, core_version, device, created_at, updated_at
+		FROM interfaces ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("interface: list: %w", err)
+	}
+	defer rows.Close()
+	var result []Interface
+	for rows.Next() {
+		item, err := scanInterface(rows)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("interface: list: %w", err)
+	}
+	return result, nil
+}
+
+func (m *Manager) Get(ctx context.Context, id string) (Interface, bool, error) {
+	item, err := m.get(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Interface{}, false, nil
+	}
+	if err != nil {
+		return Interface{}, false, err
+	}
+	return item, true, nil
+}
+
+func (m *Manager) get(ctx context.Context, id string) (Interface, error) {
+	row := m.db.QueryRowContext(ctx, `SELECT id, name, source_ip, socks5_host, socks5_port,
+		socks5_username, socks5_password, state, last_error, core_version, device, created_at, updated_at
+		FROM interfaces WHERE id = ?`, id)
+	item, err := scanInterface(row)
+	if err != nil {
+		return Interface{}, err
+	}
+	return item, nil
+}
+
+func scanInterface(scanner interface{ Scan(...any) error }) (Interface, error) {
+	var (
+		item                 Interface
+		createdAt, updatedAt string
+	)
+	if err := scanner.Scan(&item.ID, &item.Name, &item.SourceIP, &item.Socks5Host, &item.Socks5Port,
+		&item.Socks5Username, &item.Socks5Password, &item.State, &item.LastError,
+		&item.CoreVersion, &item.Device, &createdAt, &updatedAt); err != nil {
+		return Interface{}, err
+	}
+	item.HasCredentials = item.Socks5Username != "" || item.Socks5Password != ""
+	var err error
+	if item.CreatedAt, err = time.Parse(timestampLayout, createdAt); err != nil {
+		return Interface{}, fmt.Errorf("interface: parse created_at: %w", err)
+	}
+	if item.UpdatedAt, err = time.Parse(timestampLayout, updatedAt); err != nil {
+		return Interface{}, fmt.Errorf("interface: parse updated_at: %w", err)
+	}
+	return item, nil
+}
+
+func (m *Manager) Create(ctx context.Context, req CreateRequest) (Interface, error) {
+	normalized, err := normalizeCreate(req)
+	if err != nil {
+		return Interface{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.shutdown {
+		return Interface{}, ErrBackend
+	}
+	var count int
+	if err := m.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM interfaces`).Scan(&count); err != nil {
+		return Interface{}, fmt.Errorf("interface: count: %w", err)
+	}
+	if count > 0 {
+		return Interface{}, ErrExists
+	}
+	version, err := m.preparedCoreLocked(ctx)
+	if err != nil {
+		return Interface{}, err
+	}
+	if version == "" {
+		return Interface{}, ErrCoreNotReady
+	}
+	id, err := newInterfaceID()
+	if err != nil {
+		return Interface{}, err
+	}
+	now := m.now().UTC()
+	item := Interface{
+		ID: id, Name: normalized.Name, SourceIP: normalized.SourceIP,
+		Socks5Host: normalized.Socks5Host, Socks5Port: normalized.Socks5Port,
+		Socks5Username: normalized.Socks5Username, Socks5Password: normalized.Socks5Password,
+		HasCredentials: normalized.Socks5Username != "" || normalized.Socks5Password != "",
+		State:          StateStopped, CoreVersion: version, Device: deviceName(id),
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := m.insertLocked(ctx, item); err != nil {
+		return Interface{}, err
+	}
+	return item, nil
+}
+
+func (m *Manager) insertLocked(ctx context.Context, item Interface) error {
+	_, err := m.db.ExecContext(ctx, `INSERT INTO interfaces (id, name, source_ip, socks5_host, socks5_port,
+		socks5_username, socks5_password, state, last_error, core_version, device, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		item.ID, item.Name, item.SourceIP, item.Socks5Host, item.Socks5Port,
+		item.Socks5Username, item.Socks5Password, item.State, item.LastError,
+		item.CoreVersion, item.Device, item.CreatedAt.UTC().Format(timestampLayout),
+		item.UpdatedAt.UTC().Format(timestampLayout))
+	if err != nil {
+		return fmt.Errorf("interface: insert: %w", err)
+	}
+	return nil
+}
+
+func (m *Manager) Start(ctx context.Context, id string) (Interface, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.shutdown {
+		return Interface{}, ErrBackend
+	}
+	item, err := m.get(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Interface{}, ErrNotFound
+	}
+	if err != nil {
+		return Interface{}, err
+	}
+	if inst := m.runtime[id]; inst != nil {
+		return item, nil
+	}
+	return m.startLocked(ctx, item)
+}
+
+// startLocked starts an engine and policy for item, persisting running/error.
+// Caller holds m.mu.
+func (m *Manager) startLocked(ctx context.Context, item Interface) (Interface, error) {
+	version := item.CoreVersion
+	if version == "" {
+		prepared, err := m.preparedCoreLocked(ctx)
+		if err != nil {
+			return Interface{}, err
+		}
+		version = prepared
+	}
+	if version == "" {
+		return Interface{}, ErrCoreNotReady
+	}
+	if err := m.ensureRuntimeLocked(ctx, version); err != nil {
+		return Interface{}, err
+	}
+	spec, err := m.buildSpec(item, version)
+	if err != nil {
+		return Interface{}, err
+	}
+
+	if err := m.cleanupStaleLocked(ctx, spec); err != nil {
+		return m.recordStartFailureLocked(ctx, item, fmt.Errorf("clean stale policy: %w", err))
+	}
+	handle, err := m.backend.StartEngine(ctx, spec)
+	if err != nil {
+		return m.recordStartFailureLocked(ctx, item, err)
+	}
+	if err := m.backend.InstallPolicy(ctx, spec); err != nil {
+		_ = m.backend.StopEngine(context.Background(), handle)
+		_ = m.cleanupStaleLocked(context.Background(), spec)
+		return m.recordStartFailureLocked(ctx, item, fmt.Errorf("install policy: %w", err))
+	}
+	if err := m.backend.VerifyPolicy(ctx, spec); err != nil {
+		_ = m.backend.StopEngine(context.Background(), handle)
+		_ = m.cleanupStaleLocked(context.Background(), spec)
+		return m.recordStartFailureLocked(ctx, item, fmt.Errorf("verify policy: %w", err))
+	}
+	inst := &runtimeInstance{handle: handle, spec: spec}
+	m.runtime[item.ID] = inst
+	item.State = StateRunning
+	item.LastError = ""
+	item.CoreVersion = version
+	item.Device = spec.Device
+	item.UpdatedAt = m.now().UTC()
+	if err := m.updateLocked(ctx, item); err != nil {
+		_ = m.backend.StopEngine(context.Background(), handle)
+		_ = m.cleanupStaleLocked(context.Background(), spec)
+		delete(m.runtime, item.ID)
+		return Interface{}, err
+	}
+	go m.watch(item.ID, inst)
+	return item, nil
+}
+
+func (m *Manager) recordStartFailureLocked(ctx context.Context, item Interface, cause error) (Interface, error) {
+	item.State = StateError
+	item.LastError = cause.Error()
+	item.UpdatedAt = m.now().UTC()
+	_ = m.updateLocked(ctx, item)
+	return Interface{}, cause
+}
+
+func (m *Manager) Stop(ctx context.Context, id string) (Interface, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, err := m.get(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Interface{}, ErrNotFound
+	}
+	if err != nil {
+		return Interface{}, err
+	}
+	if err := m.stopRuntimeLocked(ctx, id, item); err != nil {
+		item.State = StateError
+		item.LastError = err.Error()
+		item.UpdatedAt = m.now().UTC()
+		_ = m.updateLocked(ctx, item)
+		return Interface{}, err
+	}
+	item.State = StateStopped
+	item.LastError = ""
+	item.UpdatedAt = m.now().UTC()
+	if err := m.updateLocked(ctx, item); err != nil {
+		return Interface{}, err
+	}
+	return item, nil
+}
+
+// stopRuntimeLocked stops the engine and removes only TunFlow-owned runtime
+// resources. It does not modify the interfaces row.
+func (m *Manager) stopRuntimeLocked(ctx context.Context, id string, item Interface) error {
+	inst := m.runtime[id]
+	spec := m.specForRecord(item)
+	if inst != nil {
+		inst.stopping = true
+		spec = inst.spec
+		delete(m.runtime, id)
+		if err := m.backend.StopEngine(ctx, inst.handle); err != nil {
+			_ = m.cleanupStaleLocked(context.Background(), spec)
+			return fmt.Errorf("stop engine: %w", err)
+		}
+	}
+	return m.cleanupStaleLocked(ctx, spec)
+}
+
+func (m *Manager) cleanupStaleLocked(ctx context.Context, spec EngineSpec) error {
+	if spec.Device == "" {
+		spec.Device = deviceName(spec.InterfaceID)
+	}
+	policyErr := m.backend.RemovePolicy(ctx, spec)
+	deviceErr := m.backend.RemoveDevice(ctx, spec.Device)
+	return errors.Join(policyErr, deviceErr)
+}
+
+func (m *Manager) Delete(ctx context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, err := m.get(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if err := m.stopRuntimeLocked(ctx, id, item); err != nil {
+		return err
+	}
+	if _, err := m.db.ExecContext(ctx, `DELETE FROM interfaces WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("interface: delete: %w", err)
+	}
+	_ = os.RemoveAll(m.interfaceRuntimeDir(id))
+	return nil
+}
+
+func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (Interface, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	old, err := m.get(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Interface{}, ErrNotFound
+	}
+	if err != nil {
+		return Interface{}, err
+	}
+	normalized, err := normalizeUpdate(req, old)
+	if err != nil {
+		return Interface{}, err
+	}
+	wasRunning := old.State == StateRunning || m.runtime[id] != nil
+	next := old
+	next.Name = normalized.Name
+	next.SourceIP = normalized.SourceIP
+	next.Socks5Host = normalized.Socks5Host
+	next.Socks5Port = normalized.Socks5Port
+	next.Socks5Username = normalized.Socks5Username
+	next.Socks5Password = normalized.Socks5Password
+	next.HasCredentials = normalized.Socks5Username != "" || normalized.Socks5Password != ""
+	next.UpdatedAt = m.now().UTC()
+	if !wasRunning {
+		next.State = StateStopped
+		next.LastError = ""
+		if err := m.updateLocked(ctx, next); err != nil {
+			return Interface{}, err
+		}
+		return next, nil
+	}
+
+	// Apply while running: stop the old engine, persist the candidate, start
+	// it, and restore the previous configuration if the new one cannot run.
+	if err := m.stopRuntimeLocked(ctx, id, old); err != nil {
+		return Interface{}, err
+	}
+	next.State = StateStopped
+	next.LastError = ""
+	if err := m.updateLocked(ctx, next); err != nil {
+		return Interface{}, err
+	}
+	applied, applyErr := m.startLocked(ctx, next)
+	if applyErr == nil {
+		return applied, nil
+	}
+
+	restore := old
+	restore.State = StateStopped
+	restore.LastError = ""
+	restore.UpdatedAt = m.now().UTC()
+	if err := m.updateLocked(ctx, restore); err != nil {
+		return Interface{}, fmt.Errorf("apply failed: %v; restore failed: %w", applyErr, err)
+	}
+	if _, restoreErr := m.startLocked(ctx, restore); restoreErr != nil {
+		return Interface{}, fmt.Errorf("apply failed: %v; restore failed: %v", applyErr, restoreErr)
+	}
+	return Interface{}, fmt.Errorf("apply failed and previous configuration was restored: %w", applyErr)
+}
+
+func (m *Manager) updateLocked(ctx context.Context, item Interface) error {
+	_, err := m.db.ExecContext(ctx, `UPDATE interfaces SET name=?, source_ip=?, socks5_host=?, socks5_port=?,
+		socks5_username=?, socks5_password=?, state=?, last_error=?, core_version=?, device=?, updated_at=?
+		WHERE id=?`,
+		item.Name, item.SourceIP, item.Socks5Host, item.Socks5Port,
+		item.Socks5Username, item.Socks5Password, item.State, item.LastError,
+		item.CoreVersion, item.Device, item.UpdatedAt.UTC().Format(timestampLayout), item.ID)
+	if err != nil {
+		return fmt.Errorf("interface: update: %w", err)
+	}
+	return nil
+}
+
+// Restore starts interfaces that were running before the Controller stopped.
+// A failure is persisted as StateError with last_error rather than preventing
+// the Controller from serving the rest of the API.
+func (m *Manager) Restore(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	items, err := m.listLocked(ctx)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		if item.State != StateRunning {
+			continue
+		}
+		_, _ = m.startLocked(ctx, item)
+	}
+	return nil
+}
+
+func (m *Manager) listLocked(ctx context.Context) ([]Interface, error) {
+	rows, err := m.db.QueryContext(ctx, `SELECT id, name, source_ip, socks5_host, socks5_port,
+		socks5_username, socks5_password, state, last_error, core_version, device, created_at, updated_at
+		FROM interfaces ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("interface: list: %w", err)
+	}
+	defer rows.Close()
+	var result []Interface
+	for rows.Next() {
+		item, err := scanInterface(rows)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, item)
+	}
+	return result, rows.Err()
+}
+
+// Shutdown stops engines and removes TunFlow-owned routing while leaving the
+// desired state as running, so a Controller restart restores it.
+func (m *Manager) Shutdown(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.shutdown = true
+	var errs []error
+	for id, inst := range m.runtime {
+		inst.stopping = true
+		if err := m.backend.StopEngine(ctx, inst.handle); err != nil {
+			errs = append(errs, fmt.Errorf("stop %s: %w", id, err))
+		}
+		if err := m.cleanupStaleLocked(ctx, inst.spec); err != nil {
+			errs = append(errs, fmt.Errorf("cleanup %s: %w", id, err))
+		}
+		delete(m.runtime, id)
+	}
+	return errors.Join(errs...)
+}
+
+func (m *Manager) watch(id string, inst *runtimeInstance) {
+	err := inst.handle.Wait()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	current := m.runtime[id]
+	if current != inst || inst.stopping {
+		return
+	}
+	delete(m.runtime, id)
+	_ = m.cleanupStaleLocked(context.Background(), inst.spec)
+	item, getErr := m.get(context.Background(), id)
+	if getErr != nil {
+		return
+	}
+	item.State = StateError
+	item.LastError = "engine exited"
+	if err != nil {
+		item.LastError = fmt.Sprintf("engine exited: %v", err)
+	}
+	item.UpdatedAt = m.now().UTC()
+	_ = m.updateLocked(context.Background(), item)
+}
+
+func (m *Manager) Runtime(ctx context.Context) (RuntimeStatus, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	version, err := m.preparedCoreLocked(ctx)
+	if err != nil {
+		return RuntimeStatus{}, err
+	}
+	return RuntimeStatus{Ready: version != "", Version: version, Arch: currentArch()}, nil
+}
+
+func (m *Manager) PrepareCore(ctx context.Context, version string) (RuntimeStatus, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if strings.TrimSpace(version) == "" {
+		prepared, err := m.preparedCoreLocked(ctx)
+		if err != nil {
+			return RuntimeStatus{}, err
+		}
+		if prepared != "" {
+			return RuntimeStatus{Ready: true, Version: prepared, Arch: currentArch()}, nil
+		}
+		artifacts, err := m.artifacts.ListArtifacts(ctx)
+		if err != nil {
+			return RuntimeStatus{}, fmt.Errorf("%w: %v", ErrCoreNotReady, err)
+		}
+		arch := currentArch()
+		for _, artifact := range artifacts {
+			if artifact.OS == core.TargetOS && artifact.Arch == arch {
+				version = artifact.Version
+				break
+			}
+		}
+		if version == "" {
+			return RuntimeStatus{}, ErrCoreNotReady
+		}
+	}
+	if err := validateVersion(version); err != nil {
+		return RuntimeStatus{}, err
+	}
+	if err := m.prepareCoreLocked(ctx, version); err != nil {
+		return RuntimeStatus{}, err
+	}
+	return RuntimeStatus{Ready: true, Version: version, Arch: currentArch()}, nil
+}
+
+func (m *Manager) ensureRuntimeLocked(ctx context.Context, version string) error {
+	ready, err := m.preparedCoreVersionLocked(version)
+	if err != nil {
+		return err
+	}
+	if ready {
+		return nil
+	}
+	return m.prepareCoreLocked(ctx, version)
+}
+
+func (m *Manager) preparedCoreLocked(ctx context.Context) (string, error) {
+	root := filepath.Join(m.runtimeDir, "cores")
+	entries, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	arch := currentArch()
+	var best string
+	var bestTime time.Time
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		version := entry.Name()
+		if validateVersion(version) != nil {
+			continue
+		}
+		ready, err := m.preparedCoreVersionLocked(version)
+		if err != nil || !ready {
+			continue
+		}
+		marker, err := m.readReadyMarker(version)
+		if err != nil || marker.Arch != arch {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if best == "" || info.ModTime().After(bestTime) {
+			best = version
+			bestTime = info.ModTime()
+		}
+	}
+	return best, nil
+}
+
+func (m *Manager) preparedCoreVersionLocked(version string) (bool, error) {
+	marker, err := m.readReadyMarker(version)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	if marker.Version != version || marker.Arch != currentArch() {
+		return false, nil
+	}
+	if _, err := os.Stat(m.coreBinaryPath(version)); err != nil {
+		return false, nil
+	}
+	return true, nil
+}
+
+func (m *Manager) readReadyMarker(version string) (readyMarker, error) {
+	data, err := os.ReadFile(m.readyMarkerPath(version))
+	if err != nil {
+		return readyMarker{}, err
+	}
+	var marker readyMarker
+	if err := json.Unmarshal(data, &marker); err != nil {
+		return readyMarker{}, err
+	}
+	return marker, nil
+}
+
+func (m *Manager) prepareCoreLocked(ctx context.Context, version string) error {
+	dir := m.coreRuntimeDir(version)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("%w: create runtime directory: %v", ErrBackend, err)
+	}
+	if ready, err := m.preparedCoreVersionLocked(version); err == nil && ready {
+		return nil
+	}
+	arch := currentArch()
+	if arch != core.ArchAMD64 && arch != core.ArchARM64 {
+		return fmt.Errorf("%w: unsupported architecture %s", ErrCoreNotReady, arch)
+	}
+	sourcePath, _, err := m.artifacts.VerifiedArtifactPath(ctx, version, arch)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrCoreNotReady, err)
+	}
+	free, err := m.backend.FreeBytes(dir)
+	if err != nil {
+		return fmt.Errorf("%w: check free space: %v", ErrBackend, err)
+	}
+	if free < requiredRuntimeFreeBytes {
+		return fmt.Errorf("%w: insufficient runtime space", ErrBackend)
+	}
+
+	source, err := os.Open(sourcePath)
+	if err != nil {
+		return fmt.Errorf("%w: open verified archive: %v", ErrBackend, err)
+	}
+	defer source.Close()
+	reader, err := gzip.NewReader(source)
+	if err != nil {
+		return fmt.Errorf("%w: open gzip stream: %v", ErrBackend, err)
+	}
+	defer reader.Close()
+
+	temp, err := os.CreateTemp(dir, "mihomo-*.tmp")
+	if err != nil {
+		return fmt.Errorf("%w: create runtime file: %v", ErrBackend, err)
+	}
+	tempPath := temp.Name()
+	success := false
+	defer func() {
+		if !success {
+			_ = temp.Close()
+			_ = os.Remove(tempPath)
+		}
+	}()
+	written, err := io.Copy(temp, io.LimitReader(reader, maxCoreBinaryBytes+1))
+	if err != nil {
+		return fmt.Errorf("%w: decompress core: %v", ErrBackend, err)
+	}
+	if written <= 0 || written > maxCoreBinaryBytes {
+		return fmt.Errorf("%w: core binary size is outside the allowed limit", ErrBackend)
+	}
+	if err := temp.Sync(); err != nil {
+		return fmt.Errorf("%w: sync core: %v", ErrBackend, err)
+	}
+	if err := temp.Chmod(0o700); err != nil {
+		return fmt.Errorf("%w: chmod core: %v", ErrBackend, err)
+	}
+	if err := temp.Close(); err != nil {
+		return fmt.Errorf("%w: close core: %v", ErrBackend, err)
+	}
+	verifyCtx, cancel := context.WithTimeout(ctx, runtimeVerifyTimeout)
+	err = m.backend.VerifyCore(verifyCtx, tempPath, version)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("%w: verify core version: %v", ErrBackend, err)
+	}
+	binaryPath := m.coreBinaryPath(version)
+	_ = os.Remove(binaryPath)
+	if err := os.Rename(tempPath, binaryPath); err != nil {
+		return fmt.Errorf("%w: activate core binary: %v", ErrBackend, err)
+	}
+	if err := os.Chmod(binaryPath, 0o700); err != nil {
+		return fmt.Errorf("%w: chmod core binary: %v", ErrBackend, err)
+	}
+	marker, _ := json.Marshal(readyMarker{Version: version, Arch: arch})
+	markerTemp := filepath.Join(dir, "ready.tmp")
+	if err := os.WriteFile(markerTemp, marker, 0o600); err != nil {
+		return fmt.Errorf("%w: write runtime marker: %v", ErrBackend, err)
+	}
+	if err := os.Rename(markerTemp, m.readyMarkerPath(version)); err != nil {
+		return fmt.Errorf("%w: activate runtime marker: %v", ErrBackend, err)
+	}
+	success = true
+	return nil
+}
+
+func (m *Manager) coreRuntimeDir(version string) string {
+	return filepath.Join(m.runtimeDir, "cores", version)
+}
+
+func (m *Manager) coreBinaryPath(version string) string {
+	return filepath.Join(m.coreRuntimeDir(version), "mihomo")
+}
+
+func (m *Manager) readyMarkerPath(version string) string {
+	return filepath.Join(m.coreRuntimeDir(version), "ready")
+}
+
+func (m *Manager) interfaceRuntimeDir(id string) string {
+	return filepath.Join(m.runtimeDir, "interfaces", id)
+}
+
+func (m *Manager) buildSpec(item Interface, version string) (EngineSpec, error) {
+	if err := os.MkdirAll(m.interfaceRuntimeDir(item.ID), 0o700); err != nil {
+		return EngineSpec{}, fmt.Errorf("%w: create interface runtime directory: %v", ErrBackend, err)
+	}
+	excludes, err := collectExcludeCIDRs(item.SourceIP, item.Socks5Host)
+	if err != nil {
+		return EngineSpec{}, err
+	}
+	dir := m.interfaceRuntimeDir(item.ID)
+	spec := EngineSpec{
+		InterfaceID: item.ID, Name: item.Name, Device: item.Device,
+		SourceIP: item.SourceIP, Socks5Host: item.Socks5Host, Socks5Port: item.Socks5Port,
+		Username: item.Socks5Username, Password: item.Socks5Password,
+		CoreVersion: version, BinaryPath: m.coreBinaryPath(version),
+		RuntimeDir: dir, ConfigPath: filepath.Join(dir, "config.yaml"),
+		LogPath: filepath.Join(dir, "engine.log"),
+		Table:   mvpTable, Mark: mvpMark, RulePref: mvpRulePref, Mask: mvpMark,
+		ExcludeCIDRs: excludes,
+	}
+	if err := writeEngineConfig(spec); err != nil {
+		return EngineSpec{}, err
+	}
+	return spec, nil
+}
+
+func (m *Manager) specForRecord(item Interface) EngineSpec {
+	excludes, _ := collectExcludeCIDRs(item.SourceIP, item.Socks5Host)
+	version := item.CoreVersion
+	dir := m.interfaceRuntimeDir(item.ID)
+	return EngineSpec{
+		InterfaceID: item.ID, Name: item.Name, Device: item.Device,
+		SourceIP: item.SourceIP, Socks5Host: item.Socks5Host, Socks5Port: item.Socks5Port,
+		Username: item.Socks5Username, Password: item.Socks5Password,
+		CoreVersion: version, BinaryPath: m.coreBinaryPath(version),
+		RuntimeDir: dir, ConfigPath: filepath.Join(dir, "config.yaml"),
+		LogPath: filepath.Join(dir, "engine.log"),
+		Table:   mvpTable, Mark: mvpMark, RulePref: mvpRulePref, Mask: mvpMark,
+		ExcludeCIDRs: excludes,
+	}
+}
+
+func newInterfaceID() (string, error) {
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("interface: generate id: %w", err)
+	}
+	return "if_" + hex.EncodeToString(raw[:]), nil
+}
+
+func deviceName(id string) string {
+	short := strings.TrimPrefix(id, "if_")
+	if len(short) > 8 {
+		short = short[:8]
+	}
+	if short == "" {
+		short = "0000"
+	}
+	return "tf" + short
+}
+
+func collectExcludeCIDRs(sourceIP, socks5Host string) ([]string, error) {
+	seen := make(map[string]bool)
+	var result []string
+	add := func(cidr string) {
+		cidr = strings.TrimSpace(cidr)
+		if cidr == "" || seen[cidr] {
+			return
+		}
+		if _, _, err := net.ParseCIDR(cidr); err != nil {
+			return
+		}
+		seen[cidr] = true
+		result = append(result, cidr)
+	}
+	for _, cidr := range []string{
+		"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
+		"169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",
+		"198.18.0.0/30", "224.0.0.0/4", "240.0.0.0/4", "255.255.255.255/32",
+	} {
+		add(cidr)
+	}
+	if addrs, err := net.InterfaceAddrs(); err == nil {
+		for _, addr := range addrs {
+			ipNet, ok := addr.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			if ip4 := ipNet.IP.To4(); ip4 != nil {
+				add(ip4.String() + "/32")
+			}
+		}
+	}
+	if ip := net.ParseIP(socks5Host).To4(); ip != nil {
+		add(ip.String() + "/32")
+	} else {
+		lookupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ips, err := net.DefaultResolver.LookupIP(lookupCtx, "ip4", socks5Host)
+		cancel()
+		if err == nil {
+			for _, found := range ips {
+				if ip4 := found.To4(); ip4 != nil {
+					add(ip4.String() + "/32")
+				}
+			}
+		}
+	}
+	_ = sourceIP
+	return result, nil
+}

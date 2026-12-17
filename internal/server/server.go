@@ -51,6 +51,10 @@ type Options struct {
 	// Downloads serves the core archive download and artifact endpoints. A nil
 	// value makes those endpoints return 500 internal_error.
 	Downloads core.CoreDownloads
+
+	// Interfaces serves the interface and core runtime endpoints. A nil value
+	// makes those endpoints return 500 internal_error.
+	Interfaces api.InterfaceService
 }
 
 // Server is the composed HTTP handler for the TunFlow controller.
@@ -92,6 +96,7 @@ func New(opts Options) (*Server, error) {
 		WebUISource:   string(ui.Source()),
 		Releases:      opts.Releases,
 		Downloads:     opts.Downloads,
+		Interfaces:    opts.Interfaces,
 	})
 
 	// Everything outside /api belongs to the WebUI, including the SPA

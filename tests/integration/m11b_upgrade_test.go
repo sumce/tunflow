@@ -75,8 +75,8 @@ func TestCoreDatabaseV1UpgradeKeepsSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SchemaVersion: %v", err)
 	}
-	if version != 2 {
-		t.Fatalf("schema version after upgrade = %d, want 2", version)
+	if version != 3 {
+		t.Fatalf("schema version after upgrade = %d, want 3", version)
 	}
 	var migrationName string
 	if err := store.DB().QueryRowContext(ctx,
@@ -162,8 +162,8 @@ func TestCoreDatabaseV1UpgradeKeepsSettings(t *testing.T) {
 		t.Fatalf("reopen upgraded database: %v", err)
 	}
 	t.Cleanup(func() { _ = reopened.Close() })
-	if version, err := reopened.SchemaVersion(ctx); err != nil || version != 2 {
-		t.Errorf("reopened schema version = %d (err=%v), want 2", version, err)
+	if version, err := reopened.SchemaVersion(ctx); err != nil || version != 3 {
+		t.Errorf("reopened schema version = %d (err=%v), want 3", version, err)
 	}
 	if value, ok, err := reopened.GetSetting(ctx, "ui.theme"); err != nil || !ok || value != "dark" {
 		t.Errorf("setting after reopen = (%q, %v, %v)", value, ok, err)

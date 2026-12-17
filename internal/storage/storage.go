@@ -228,6 +228,32 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		version: 3,
+		name:    "interfaces",
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			// Interfaces hold the minimal M1 MVP binding: one LAN source IPv4
+			// address and one authorized SOCKS5 exit. Credentials stay in this
+			// private database and are never returned by the API.
+			const createInterfaces = `CREATE TABLE IF NOT EXISTS interfaces (
+				id               TEXT PRIMARY KEY,
+				name             TEXT NOT NULL UNIQUE,
+				source_ip        TEXT NOT NULL,
+				socks5_host      TEXT NOT NULL,
+				socks5_port      INTEGER NOT NULL,
+				socks5_username  TEXT NOT NULL,
+				socks5_password  TEXT NOT NULL,
+				state            TEXT NOT NULL,
+				last_error       TEXT NOT NULL,
+				core_version     TEXT NOT NULL,
+				device           TEXT NOT NULL,
+				created_at       TEXT NOT NULL,
+				updated_at       TEXT NOT NULL
+			)`
+			_, err := tx.ExecContext(ctx, createInterfaces)
+			return err
+		},
+	},
 }
 
 // latestSchemaVersion is the highest migration version this binary supports.

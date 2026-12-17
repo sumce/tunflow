@@ -7,12 +7,13 @@ info:
     Initial TunFlow Controller contract for the development baseline.
 
     The API is versioned under `/api/v1` and is served on the local loopback
-    interface by default. Authentication, interface lifecycle, subscriptions,
-    core install/activation endpoints, topology orchestration and monitoring
-    endpoints will be added as those modules are implemented. Core release
-    resolution is available under `/api/v1/core/releases/resolve`, and
-    archive download/verification under `/api/v1/core/downloads` and
-    `/api/v1/core/artifacts`.
+    interface by default. Authentication, subscriptions, kernel activation and
+    rollback, topology orchestration and monitoring endpoints will be added as
+    those modules are implemented. Core release resolution is available under
+    `/api/v1/core/releases/resolve`, archive download/verification under
+    `/api/v1/core/downloads` and `/api/v1/core/artifacts`, runtime preparation
+    under `/api/v1/core/runtime`, and the M1 MVP interface lifecycle under
+    `/api/v1/interfaces`.
   license:
     name: MIT
     url: https://opensource.org/licenses/MIT
@@ -23,7 +24,9 @@ tags:
   - name: System
     description: Process health and build information
   - name: Core
-    description: Mihomo core release metadata, archive downloads and local artifacts
+    description: Mihomo core release metadata, archive downloads, local artifacts and prepared runtime
+  - name: Interfaces
+    description: M1 MVP virtual interface lifecycle, TUN/policy runtime and SOCKS5 exit
 # Authentication is not part of the development baseline. The API binds to
 # loopback by default and must not be exposed to untrusted networks.
 security: []
@@ -376,7 +379,312 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/core/runtime:
+    get:
+      tags:
+        - Core
+      operationId: getCoreRuntime
+      summary: Get the prepared Mihomo runtime
+      description: |
+        Reports whether a verified Mihomo executable for the Controller host
+        architecture has been extracted into the private runtime directory.
+        Filesystem paths are never returned.
+      responses:
+        "200":
+          description: Prepared runtime status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoreRuntimeStatus"
+  /api/v1/core/runtime/prepare:
+    post:
+      tags:
+        - Core
+      operationId: prepareCoreRuntime
+      summary: Extract and verify a downloaded Mihomo archive
+      description: |
+        Re-verifies the stored archive SHA-256 and size, checks local
+        architecture and free space, extracts the binary into a private
+        runtime directory with a hard size limit, and validates `mihomo -v`
+        with a timeout. Same-origin write protection applies. Credentials and
+        runtime paths are never returned.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CoreRuntimePrepareRequest"
+      responses:
+        "200":
+          description: Runtime is ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CoreRuntimeStatus"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Untrusted write request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: No verified archive for this architecture
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Extraction or version verification failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/interfaces:
+    get:
+      tags:
+        - Interfaces
+      operationId: listInterfaces
+      summary: List virtual interfaces
+      responses:
+        "200":
+          description: Virtual interfaces
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InterfaceList"
+    post:
+      tags:
+        - Interfaces
+      operationId: createInterface
+      summary: Create the M1 MVP virtual interface
+      description: |
+        Creates the single supported virtual interface. A verified prepared
+        Mihomo runtime is required. SOCKS5 credentials are stored only in the
+        private SQLite database and are never returned by the API. Same-origin
+        write protection applies.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InterfaceRequest"
+      responses:
+        "201":
+          description: Interface created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Interface"
+        "400":
+          description: Invalid configuration
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Untrusted write request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Interface already exists or core is not prepared
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Unexpected internal error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/interfaces/{id}:
+    get:
+      tags:
+        - Interfaces
+      operationId: getInterface
+      summary: Get one virtual interface
+      parameters:
+        - $ref: "#/components/parameters/InterfaceId"
+      responses:
+        "200":
+          description: Virtual interface
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Interface"
+        "404":
+          description: Interface not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      tags:
+        - Interfaces
+      operationId: updateInterface
+      summary: Update and apply a virtual interface
+      description: |
+        Updates the single interface. If it is running, the new configuration
+        is applied and the previous running configuration is restored when the
+        new engine or policy cannot be verified. Empty credential fields keep
+        the stored credentials. Same-origin write protection applies.
+      parameters:
+        - $ref: "#/components/parameters/InterfaceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InterfaceRequest"
+      responses:
+        "200":
+          description: Updated interface
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Interface"
+        "400":
+          description: Invalid configuration
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Untrusted write request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Interface not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Apply failed; previous running configuration was restored when possible
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      tags:
+        - Interfaces
+      operationId: deleteInterface
+      summary: Stop and delete the virtual interface
+      parameters:
+        - $ref: "#/components/parameters/InterfaceId"
+      responses:
+        "204":
+          description: Interface removed
+        "403":
+          description: Untrusted write request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Interface not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/interfaces/{id}/start:
+    post:
+      tags:
+        - Interfaces
+      operationId: startInterface
+      summary: Start the interface TUN and policy routing
+      description: |
+        Starts the Shared Engine TUN Listener, installs the TunFlow-only nftables
+        selection and fwmark rule, and verifies the TUN and policy route before
+        reporting `running`. Only IPv4 TCP from the selected source enters the
+        exit; DNS, UDP and IPv6 keep the original path. Same-origin write
+        protection applies.
+      parameters:
+        - $ref: "#/components/parameters/InterfaceId"
+      responses:
+        "200":
+          description: Interface running after verification
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Interface"
+        "403":
+          description: Untrusted write request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Interface not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Core runtime is not prepared
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Engine or policy verification failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/interfaces/{id}/stop:
+    post:
+      tags:
+        - Interfaces
+      operationId: stopInterface
+      summary: Stop the interface and remove only TunFlow-owned resources
+      parameters:
+        - $ref: "#/components/parameters/InterfaceId"
+      responses:
+        "200":
+          description: Interface stopped
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Interface"
+        "403":
+          description: Untrusted write request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Interface not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Stop or cleanup failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 components:
+  parameters:
+    InterfaceId:
+      name: id
+      in: path
+      required: true
+      description: Interface identifier
+      schema:
+        type: string
+        minLength: 1
   schemas:
     Health:
       type: object
@@ -660,6 +968,118 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/CoreArtifact"
+    CoreRuntimePrepareRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        version:
+          type: string
+          description: Optional exact verified version; omitted selects the newest verified archive for this architecture
+    CoreRuntimeStatus:
+      type: object
+      additionalProperties: false
+      required:
+        - ready
+        - version
+        - arch
+      properties:
+        ready:
+          type: boolean
+        version:
+          type: string
+          pattern: '^v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$|^$'
+        arch:
+          type: string
+    InterfaceState:
+      type: string
+      enum:
+        - stopped
+        - running
+        - error
+    Interface:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - sourceIp
+        - socks5Host
+        - socks5Port
+        - hasCredentials
+        - state
+        - lastError
+        - coreVersion
+        - device
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        sourceIp:
+          type: string
+          format: ipv4
+        socks5Host:
+          type: string
+        socks5Port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        hasCredentials:
+          type: boolean
+        state:
+          $ref: "#/components/schemas/InterfaceState"
+        lastError:
+          type: string
+        coreVersion:
+          type: string
+        device:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    InterfaceList:
+      type: object
+      additionalProperties: false
+      required:
+        - interfaces
+      properties:
+        interfaces:
+          type: array
+          items:
+            $ref: "#/components/schemas/Interface"
+    InterfaceRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - sourceIp
+        - socks5Host
+        - socks5Port
+      properties:
+        name:
+          type: string
+        sourceIp:
+          type: string
+          format: ipv4
+        socks5Host:
+          type: string
+        socks5Port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        socks5Username:
+          type: string
+          description: Optional; omitted or empty keeps existing credentials on update
+        socks5Password:
+          type: string
+          format: password
+          writeOnly: true
+          description: Optional; never returned by the API
     ErrorResponse:
       type: object
       additionalProperties: false
@@ -674,6 +1094,7 @@ components:
             `release_not_found`, `asset_not_found`, `rate_limited`,
             `upstream_error`, `invalid_metadata`, `upstream_timeout`,
             `download_busy`, `download_not_found`, `forbidden`,
+            `interface_not_found`, `interface_exists`, `core_not_prepared`,
             `internal_error`, `not_found` and `method_not_allowed`.
         message:
           type: string

@@ -166,8 +166,8 @@ func TestCoreStoreMigrationFromV1PreservesData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SchemaVersion(): %v", err)
 	}
-	if version != 2 {
-		t.Fatalf("SchemaVersion() = %d, want 2", version)
+	if version != latestSchemaVersion() {
+		t.Fatalf("SchemaVersion() = %d, want %d", version, latestSchemaVersion())
 	}
 
 	value, ok, err := store.GetSetting(ctx, "ui.theme")
@@ -215,8 +215,8 @@ func TestCoreStoreMigrationFromV1PreservesData(t *testing.T) {
 			t.Fatalf("Migrate() call %d: %v", i+2, err)
 		}
 	}
-	if rows := countRows(t, ctx, store.DB(), `SELECT COUNT(*) FROM schema_migrations`); rows != 2 {
-		t.Errorf("schema_migrations rows = %d, want 2", rows)
+	if rows := countRows(t, ctx, store.DB(), `SELECT COUNT(*) FROM schema_migrations`); rows != latestSchemaVersion() {
+		t.Errorf("schema_migrations rows = %d, want %d", rows, latestSchemaVersion())
 	}
 	value, ok, err = store.GetSetting(ctx, "ui.theme")
 	if err != nil || !ok || value != "dark" {

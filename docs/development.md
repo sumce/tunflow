@@ -200,8 +200,12 @@ go vet ./...
 go test ./...
 CGO_ENABLED=0 go build ./cmd/tunflow
 
+# 竞态检测（需要 CGO 工具链；Linux/CI/WSL 执行）
+go test -race ./internal/core ./internal/storage ./internal/api ./internal/server
+
 # WebUI
 cd web
+npm test
 npm run lint
 npm run build
 cd ..
@@ -212,7 +216,7 @@ cd ..
 ### 6.2 测试范围与约定
 
 - `go test ./...` 运行单元测试；测试必须自包含（临时目录、`httptest`、临时 SQLite），**不依赖远程 OpenWrt 测试机、真实路由器、外网或真实订阅**。
-- `tests/` 预留集成测试；当前 `tests/README.md` 记录后续计划。需要实验环境的用例必须显式跳过，不能默认执行。
+- `tests/` 存放集成测试计划、验收清单与离线集成测试（`//go:build integration`）；当前 `tests/README.md` 记录覆盖与运行方式。需要实验环境的用例必须显式跳过，不能默认执行。
 - 手工验证健康接口与静态资源：启动 Controller 后检查 `/api/v1/health`、`/api/v1/system/info`、未知 `/api/*` 返回 JSON 404、已知端点使用不支持的方法返回 JSON 405、根路径 SPA 回退、缺失静态资源 404。
 - 内嵌二进制验证：完成 `npm run build` 与 `go build -tags embedweb` 后，在未启动 Vite 的情况下访问首页与概览页，确认 WebUI 可用且健康状态真实。
 - 修改前端文案时同时检查简体中文与英文；修改数据展示时检查加载态、空态、错误态与离线态，不出现假数据。
@@ -222,8 +226,8 @@ cd ..
 
 CI 定义在 [.github/workflows/ci.yml](../.github/workflows/ci.yml)，在 `push` 与 `pull_request` 时触发，包含三个 job：
 
-- **web**：`ubuntu-latest`、Node 24，在 `web/` 下执行 `npm ci`、`npm run lint`、`npm run build`，并上传 `web/dist` 为 `web-dist` artifact。
-- **go**：Go 版本由 `go.mod` 决定（`go-version-file: go.mod`），在 `CGO_ENABLED=0` 下执行 `go test ./...`、`go vet ./...`、`go build ./cmd/tunflow`。
+- **web**：`ubuntu-latest`、Node 24，在 `web/` 下执行 `npm ci`、`npm test`、`npm run lint`、`npm run build`，并上传 `web/dist` 为 `web-dist` artifact。
+- **go**：Go 版本由 `go.mod` 决定（`go-version-file: go.mod`），在 `CGO_ENABLED=0` 下执行 `go test ./...`、`go test -tags integration ./tests/integration/...`、`go vet ./...`、`go build ./cmd/tunflow`；另以 `CGO_ENABLED=1 go test -race ./internal/core ./internal/storage ./internal/api ./internal/server` 与 `go test -race -tags integration ./tests/integration/...` 运行竞态检测（仅该步骤启用 CGO，不改变无 CGO 的控制器构建）。
 - **embedded-binary**：依赖 `web` 与 `go` 两个 job；下载 `web-dist` artifact 到 `web/dist`，校验 `web/dist/index.html` 存在，以 `CGO_ENABLED=0 go build -tags embedweb -o bin/tunflow ./cmd/tunflow` 构建单二进制并上传为 `tunflow-linux-amd64` artifact。
 
 工作流只申请最小权限（`contents: read`），不发布 release、不签名、不使用密钥；OpenWrt SDK 打包暂不在 CI 范围内。并发组为 `ci-<workflow>-<ref>`，只有 `pull_request` 事件会取消进行中的旧运行，`push` 运行允许完成。CI 与本地检查应保持一致；本地通过后再推送。仓库首次 `main` 推送已触发并通过全部三个 job（2026-12-17，[run 50045193953](https://github.com/sumce/tunflow/actions/runs/50045193953)）；后续变更仍以 Actions 的实际结果为准。
@@ -239,18 +243,23 @@ CI 定义在 [.github/workflows/ci.yml](../.github/workflows/ci.yml)，在 `push
 7. 构建内嵌二进制并停掉 Vite 后，直接访问 `http://127.0.0.1:8080` 仍可使用 WebUI。
 8. 请求不存在的 `/api/v1/does-not-exist` 返回 JSON 404；请求不存在的静态资源（如 `/assets/missing.js`）返回 404。
 
+### 6.5 M1.1-B 内核下载验收
+
+- 离线自动化：`go test -count=1 ./...`（含 core/config、storage、api、server 与 cmd）；`go test -tags integration ./tests/integration/...` 运行跨包集成测试（若已补充）；前端 `cd web && npm test`。
+- 手工/真实网络：按 [tests/M1.1-B-acceptance.md](../tests/M1.1-B-acceptance.md) 的 §3 在隔离数据目录完成版本解析、下载、独立字节数/SHA-256 核对、刷新、重启、取消/重试与错误提示，并记录环境与脱敏结果；本轮宿主 Windows 记录见 [Spike 003](spikes/003-core-download-smoke.md)。OpenWrt 设备运行本轮未执行，不得在缺少记录时宣称已通过。
+
 ## 7. 仓库结构
 
 ```text
 .
-├── api/openapi.yaml           REST API 契约（M0：health、system info）
+├── api/openapi.yaml           REST API 契约（health、system info、core releases/downloads/artifacts）
 ├── cmd/tunflow/main.go        Controller 入口：参数/环境变量、HTTP 服务、SQLite、优雅关闭
 ├── internal/
 │   ├── api/                   版本化 API：健康、系统信息、JSON 404/405 与统一响应
 │   ├── server/                组合路由、请求日志、中间件、panic 恢复与 WebUI 挂载
 │   ├── webui/                 静态资源、SPA 回退、MIME 处理与“WebUI 尚未构建”页面
-│   ├── storage/               SQLite 打开、迁移、设置
-│   ├── core/                  [规划] 内核下载/校验/激活/回滚（doc.go 占位）
+│   ├── storage/               SQLite 打开、迁移、设置、core 下载任务/工件与暂存/恢复
+│   ├── core/                  Mihomo 发布解析、下载/校验、下载任务管理（安装/激活/回滚规划中）
 │   ├── interface/             [规划] 虚拟接口模型与生命周期（包名 iface）
 │   ├── network/               [规划] TUN、策略路由、nftables/fw4
 │   ├── orchestration/         [规划] Engine 调度与配置事务
@@ -262,7 +271,7 @@ CI 定义在 [.github/workflows/ci.yml](../.github/workflows/ci.yml)，在 `push
 │   ├── embed.go               `embedweb` 构建标签：嵌入 web/dist
 │   ├── embed_stub.go          默认构建：不嵌入 WebUI
 │   └── README.md              前端开发说明
-├── tests/                     集成测试计划与后续测试用例
+├── tests/                     集成测试计划、验收清单与离线集成测试
 ├── openwrt/                   OpenWrt 打包骨架（draft，未在 SDK 中验证）
 ├── docs/
 │   ├── architecture.md        架构设计

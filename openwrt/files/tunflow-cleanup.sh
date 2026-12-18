@@ -1,7 +1,21 @@
 #!/bin/sh
 #
-# Remove only TunFlow-owned runtime network resources. The user database under
-# data_dir and /etc/config/tunflow are intentionally left untouched.
+# Remove only TunFlow-owned runtime network resources and its temporary
+# runtime directories. The user database, /etc/config/tunflow, and downloaded
+# core archives under data_dir are intentionally left untouched.
+
+RUNTIME_DIR=""
+DATA_DIR=""
+if [ -r /lib/functions.sh ]; then
+	. /lib/functions.sh
+	config_load tunflow 2>/dev/null || true
+	config_get RUNTIME_DIR main runtime_dir 2>/dev/null || true
+	config_get DATA_DIR main data_dir 2>/dev/null || true
+fi
+[ -n "$RUNTIME_DIR" ] || RUNTIME_DIR=/tmp/tunflow-runtime
+[ -n "$DATA_DIR" ] || DATA_DIR=/srv/tunflow
+RUNTIME_DIR=${RUNTIME_DIR%/}
+DATA_DIR=${DATA_DIR%/}
 
 # fw4 rules are identified by TunFlow's own comment marker.
 for chain in forward input; do
@@ -16,6 +30,11 @@ done
 # Remove the private nft table only when it carries the TunFlow marker.
 if nft list table inet tunflow 2>/dev/null | grep -q 'comment "tunflow"'; then
 	nft delete table inet tunflow 2>/dev/null
+fi
+
+# An interrupted transition can leave this separate table without a TUN.
+if nft list table inet tunflow_guard 2>/dev/null | grep -Eq 'comment "tunflow-guard:if_[0-9a-f]{16}"'; then
+	nft delete table inet tunflow_guard 2>/dev/null
 fi
 
 # Remove only the exact policy rule installed by TunFlow.
@@ -34,5 +53,40 @@ for alias_file in /sys/class/net/*/ifalias; do
 			;;
 	esac
 done
+
+# Remove only TunFlow-created temporary directories. Never follow a symlink,
+# never operate on a relative or system-level directory, and never overlap the
+# persistent data directory (database, configuration and downloaded cores).
+cleanup_runtime() {
+	[ -n "$RUNTIME_DIR" ] || return 0
+	case "$RUNTIME_DIR" in
+		/*) ;;
+		*) return 0 ;;
+	esac
+	case "$RUNTIME_DIR" in
+		*"/.."|*"/../"*|..|../*) return 0 ;;
+	esac
+	case "$RUNTIME_DIR" in
+		/|/tmp|/var|/srv|/etc|/usr|/root|/home|/overlay) return 0 ;;
+	esac
+	[ -L "$RUNTIME_DIR" ] && return 0
+	if [ -n "$DATA_DIR" ]; then
+		case "$RUNTIME_DIR" in
+			"$DATA_DIR"|"$DATA_DIR"/*) return 0 ;;
+		esac
+		case "$DATA_DIR" in
+			"$RUNTIME_DIR"/*) return 0 ;;
+		esac
+	fi
+	for sub in cores interfaces node-delay; do
+		target="$RUNTIME_DIR/$sub"
+		# Never follow a symlink planted in the runtime directory.
+		[ -L "$target" ] && continue
+		rm -rf "$target"
+	done
+	rmdir "$RUNTIME_DIR" 2>/dev/null || true
+}
+
+cleanup_runtime
 
 exit 0

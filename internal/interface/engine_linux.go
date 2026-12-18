@@ -5,6 +5,7 @@ package iface
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -211,6 +212,15 @@ func (b linuxBackend) policyFile(spec EngineSpec) string {
 	rules.WriteString("table inet tunflow {\n")
 	rules.WriteString("  chain prerouting {\n")
 	rules.WriteString("    type filter hook prerouting priority mangle; policy accept;\n")
+	writeTrafficSelector(&rules, spec)
+	rules.WriteString("    meta mark set meta mark | 0x1001 comment \"tunflow\"\n")
+	rules.WriteString("  }\n")
+	rules.WriteString("}\n")
+	return rules.String()
+}
+
+// Marking and temporary blocking must select exactly the same traffic.
+func writeTrafficSelector(rules *strings.Builder, spec EngineSpec) {
 	rules.WriteString("    meta nfproto != ipv4 return\n")
 	rules.WriteString("    ip saddr != " + spec.SourceIP + " return\n")
 	if len(spec.ExcludeCIDRs) > 0 {
@@ -218,10 +228,45 @@ func (b linuxBackend) policyFile(spec EngineSpec) string {
 	}
 	rules.WriteString("    ip protocol != tcp return\n")
 	rules.WriteString("    tcp dport 53 return\n")
-	rules.WriteString("    meta mark set meta mark | 0x1001 comment \"tunflow\"\n")
-	rules.WriteString("  }\n")
-	rules.WriteString("}\n")
-	return rules.String()
+}
+
+// Keep the guard outside inet tunflow. Switching removes that table, the
+// policy route and the TUN itself. An exclusive create and the rules are a
+// single nft transaction, so a name collision cannot alter another table.
+func (b linuxBackend) ProtectTraffic(ctx context.Context, spec EngineSpec) error {
+	var rules strings.Builder
+	rules.WriteString("create table inet tunflow_guard\n")
+	rules.WriteString("table inet tunflow_guard {\n  chain prerouting {\n")
+	rules.WriteString("    type filter hook prerouting priority -151; policy accept;\n")
+	writeTrafficSelector(&rules, spec)
+	fmt.Fprintf(&rules, "    drop comment %q\n  }\n}\n", "tunflow-guard:"+spec.InterfaceID)
+	return loadNftFile(ctx, spec.RuntimeDir+"/guard.nft", rules.String())
+}
+
+func (b linuxBackend) ReleaseTraffic(ctx context.Context, interfaceID string) error {
+	// Also used on a fresh start or after a controller crash. Distinguish
+	// absence from an inspection error without parsing localized stderr.
+	tables, err := runCommand(ctx, "nft", "list", "tables", "inet")
+	if err != nil {
+		return fmt.Errorf("inspect transition guard: %w", err)
+	}
+	for _, line := range strings.Split(tables, "\n") {
+		if strings.TrimSpace(line) != "table inet tunflow_guard" {
+			continue
+		}
+		out, err := runCommand(ctx, "nft", "list", "table", "inet", "tunflow_guard")
+		if err != nil {
+			return fmt.Errorf("read transition guard: %w", err)
+		}
+		if !strings.Contains(out, `comment "tunflow-guard:`+interfaceID+`"`) {
+			return errors.New("transition guard belongs to another owner")
+		}
+		if _, err := runCommand(ctx, "nft", "delete", "table", "inet", "tunflow_guard"); err != nil {
+			return fmt.Errorf("release transition guard: %w", err)
+		}
+		break
+	}
+	return nil
 }
 
 func nftTableOwned(output string) bool {
@@ -313,8 +358,11 @@ func (b linuxBackend) InstallPolicy(ctx context.Context, spec EngineSpec) error 
 }
 
 func (b linuxBackend) loadNftPolicy(ctx context.Context, spec EngineSpec) error {
-	policyPath := spec.RuntimeDir + "/policy.nft"
-	if err := os.WriteFile(policyPath, []byte(b.policyFile(spec)), 0o600); err != nil {
+	return loadNftFile(ctx, spec.RuntimeDir+"/policy.nft", b.policyFile(spec))
+}
+
+func loadNftFile(ctx context.Context, policyPath, rules string) error {
+	if err := os.WriteFile(policyPath, []byte(rules), 0o600); err != nil {
 		return fmt.Errorf("write nft policy: %w", err)
 	}
 	defer os.Remove(policyPath)
@@ -394,53 +442,93 @@ func (b linuxBackend) RepairPolicy(ctx context.Context, spec EngineSpec) error {
 }
 
 func (b linuxBackend) VerifyPolicy(ctx context.Context, spec EngineSpec) error {
-	linkOut, err := runCommand(ctx, "ip", "-d", "link", "show", "dev", spec.Device)
-	if err != nil {
-		return fmt.Errorf("TUN device %s is not present: %w", spec.Device, err)
-	}
-	if !strings.Contains(linkOut, "UP") {
-		return fmt.Errorf("TUN device %s is not up", spec.Device)
-	}
-	if !strings.Contains(linkOut, tunAliasPrefix+spec.InterfaceID) {
-		return fmt.Errorf("TUN device %s is not owned by this interface", spec.Device)
-	}
-	ruleOut, err := runCommand(ctx, "ip", "-4", "rule", "show")
-	if err != nil {
-		return fmt.Errorf("read policy rules: %w", err)
-	}
-	if !hasOwnedRuleLine(ruleOut, spec) {
-		return fmt.Errorf("TunFlow policy rule is missing")
-	}
-	routeOut, err := b.readRouteTable(ctx, spec)
-	if err != nil {
-		return fmt.Errorf("read policy route: %w", err)
-	}
-	if !hasOwnedRouteLine(routeOut, spec) {
-		return fmt.Errorf("TunFlow policy route is missing")
-	}
-	nftOut, err := runCommand(ctx, "nft", "list", "table", "inet", "tunflow")
-	if err != nil {
-		return fmt.Errorf("read nft policy: %w", err)
-	}
-	if !strings.Contains(nftOut, "meta mark set") || !strings.Contains(nftOut, spec.SourceIP) || !nftTableOwned(nftOut) {
-		return fmt.Errorf("TunFlow nft policy is incomplete")
-	}
-	for _, chain := range []string{"forward", "input"} {
-		chainOut, err := runCommand(ctx, "nft", "list", "chain", "inet", "fw4", chain)
-		if err != nil {
-			continue
-		}
-		if !strings.Contains(chainOut, `comment "tunflow"`) {
-			return fmt.Errorf("fw4 %s allow rule is missing", chain)
-		}
-		if chain == "forward" && (!strings.Contains(chainOut, spec.SourceIP) || !strings.Contains(chainOut, spec.Device)) {
-			return fmt.Errorf("fw4 forward allow rule is incomplete")
-		}
-		if chain == "input" && (!strings.Contains(chainOut, tunPeerIP) || !strings.Contains(chainOut, tunLocalIP) || !strings.Contains(chainOut, spec.Device)) {
-			return fmt.Errorf("fw4 input allow rule is incomplete")
+	for _, check := range b.DiagnosePolicy(ctx, spec) {
+		if check.Status == DiagnosticFailed {
+			return errors.New(check.Message)
 		}
 	}
 	return nil
+}
+
+// DiagnosePolicy reports each runtime layer separately. VerifyPolicy and the
+// public diagnostics endpoint share this inspection so "the engine is
+// running" is never equated with "the data path is complete".
+func (b linuxBackend) DiagnosePolicy(ctx context.Context, spec EngineSpec) []DiagnosticCheck {
+	checks := make([]DiagnosticCheck, 0, 5)
+	add := func(id, status, message string) {
+		checks = append(checks, DiagnosticCheck{ID: id, Status: status, Message: message})
+	}
+
+	linkOut, err := runCommand(ctx, "ip", "-d", "link", "show", "dev", spec.Device)
+	if err != nil {
+		add("tun", DiagnosticFailed, fmt.Sprintf("TUN device %s is not present", spec.Device))
+	} else if !strings.Contains(linkOut, "UP") {
+		add("tun", DiagnosticFailed, fmt.Sprintf("TUN device %s is not up", spec.Device))
+	} else if !strings.Contains(linkOut, tunAliasPrefix+spec.InterfaceID) {
+		add("tun", DiagnosticFailed, fmt.Sprintf("TUN device %s is not owned by this interface", spec.Device))
+	} else {
+		add("tun", DiagnosticOK, "")
+	}
+
+	ruleOut, err := runCommand(ctx, "ip", "-4", "rule", "show")
+	if err != nil {
+		add("policyRule", DiagnosticFailed, "could not read policy rules")
+	} else if !hasOwnedRuleLine(ruleOut, spec) {
+		add("policyRule", DiagnosticFailed, "TunFlow policy rule is missing")
+	} else {
+		add("policyRule", DiagnosticOK, "")
+	}
+
+	routeOut, err := b.readRouteTable(ctx, spec)
+	if err != nil {
+		add("policyRoute", DiagnosticFailed, "could not read the TunFlow routing table")
+	} else if !hasOwnedRouteLine(routeOut, spec) {
+		add("policyRoute", DiagnosticFailed, "TunFlow policy route is missing")
+	} else {
+		add("policyRoute", DiagnosticOK, "")
+	}
+
+	nftOut, err := runCommand(ctx, "nft", "list", "table", "inet", "tunflow")
+	if err != nil {
+		add("nftables", DiagnosticFailed, "TunFlow nftables table is missing")
+	} else if !strings.Contains(nftOut, "meta mark set") || !strings.Contains(nftOut, spec.SourceIP) || !nftTableOwned(nftOut) {
+		add("nftables", DiagnosticFailed, "TunFlow nftables policy is incomplete")
+	} else {
+		add("nftables", DiagnosticOK, "")
+	}
+
+	if _, err := runCommand(ctx, "nft", "list", "table", "inet", "fw4"); err != nil {
+		add("firewall4", DiagnosticSkipped, "firewall4 is not active on this host")
+		return checks
+	}
+	firewallOK := true
+	for _, chain := range []string{"forward", "input"} {
+		chainOut, err := runCommand(ctx, "nft", "list", "chain", "inet", "fw4", chain)
+		if err != nil {
+			add("firewall4", DiagnosticFailed, fmt.Sprintf("could not read firewall4 %s chain", chain))
+			firewallOK = false
+			break
+		}
+		if !strings.Contains(chainOut, `comment "tunflow"`) {
+			add("firewall4", DiagnosticFailed, fmt.Sprintf("firewall4 %s allow rule is missing", chain))
+			firewallOK = false
+			break
+		}
+		if chain == "forward" && (!strings.Contains(chainOut, spec.SourceIP) || !strings.Contains(chainOut, spec.Device)) {
+			add("firewall4", DiagnosticFailed, "firewall4 forward allow rule is incomplete")
+			firewallOK = false
+			break
+		}
+		if chain == "input" && (!strings.Contains(chainOut, tunPeerIP) || !strings.Contains(chainOut, tunLocalIP) || !strings.Contains(chainOut, spec.Device)) {
+			add("firewall4", DiagnosticFailed, "firewall4 input allow rule is incomplete")
+			firewallOK = false
+			break
+		}
+	}
+	if firewallOK {
+		add("firewall4", DiagnosticOK, "")
+	}
+	return checks
 }
 
 func (b linuxBackend) ensureFw4Allow(ctx context.Context, spec EngineSpec) error {

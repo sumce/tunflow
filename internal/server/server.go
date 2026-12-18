@@ -55,6 +55,10 @@ type Options struct {
 	// Interfaces serves the interface and core runtime endpoints. A nil value
 	// makes those endpoints return 500 internal_error.
 	Interfaces api.InterfaceService
+
+	// Subscriptions and Nodes serve the subscription/node catalog endpoints.
+	Subscriptions api.SubscriptionService
+	Nodes         api.NodeService
 }
 
 // Server is the composed HTTP handler for the TunFlow controller.
@@ -97,6 +101,8 @@ func New(opts Options) (*Server, error) {
 		Releases:      opts.Releases,
 		Downloads:     opts.Downloads,
 		Interfaces:    opts.Interfaces,
+		Subscriptions: opts.Subscriptions,
+		Nodes:         opts.Nodes,
 	})
 
 	// Everything outside /api belongs to the WebUI, including the SPA

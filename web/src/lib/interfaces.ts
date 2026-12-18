@@ -1,9 +1,13 @@
 export type InterfaceState = 'stopped' | 'running' | 'error'
+export type InterfaceExitMode = 'socks5' | 'node'
 
 export type VirtualInterface = {
   id: string
   name: string
   sourceIp: string
+  exitMode: InterfaceExitMode
+  nodeId: string
+  nodeName: string
   socks5Host: string
   socks5Port: number
   hasCredentials: boolean
@@ -19,15 +23,39 @@ export type CoreRuntimeStatus = {
   ready: boolean
   version: string
   arch: string
+  running: boolean
+  runningInterfaces: number
+  runningVersion: string
+}
+
+export type DiagnosticStatus = 'ok' | 'failed' | 'skipped'
+export type DiagnosticOverall = 'healthy' | 'degraded' | 'failed' | 'stopped'
+
+export type InterfaceDiagnosticCheck = {
+  id: string
+  status: DiagnosticStatus
+  message: string
+  latencyMs?: number
+}
+
+export type InterfaceDiagnostics = {
+  interfaceId: string
+  state: InterfaceState
+  overall: DiagnosticOverall
+  checkedAt: string
+  checks: InterfaceDiagnosticCheck[]
 }
 
 export type InterfaceInput = {
   name: string
   sourceIp: string
-  socks5Host: string
-  socks5Port: number
-  socks5Username: string
-  socks5Password: string
+  /** Omitted on create means socks5; omitted on update keeps the current mode. */
+  exitMode?: InterfaceExitMode
+  nodeId?: string
+  socks5Host?: string
+  socks5Port?: number
+  socks5Username?: string
+  socks5Password?: string
 }
 
 export type InterfaceErrorKind =
@@ -35,7 +63,12 @@ export type InterfaceErrorKind =
   | 'forbidden'
   | 'interface_not_found'
   | 'interface_exists'
+  | 'node_not_found'
+  | 'node_in_use'
   | 'core_not_prepared'
+  | 'exit_unavailable'
+  | 'apply_failed_restored'
+  | 'rollback_failed'
   | 'internal_error'
   | 'network'
   | 'timeout'
@@ -55,12 +88,18 @@ export class InterfaceApiError extends Error {
 const ERROR_BY_STATUS: Record<number, Partial<Record<string, InterfaceErrorKind>>> = {
   400: { invalid_request: 'invalid_request' },
   403: { forbidden: 'forbidden' },
-  404: { interface_not_found: 'interface_not_found' },
+  404: {
+    interface_not_found: 'interface_not_found',
+    node_not_found: 'node_not_found',
+  },
   409: {
     interface_exists: 'interface_exists',
+    node_in_use: 'node_in_use',
     core_not_prepared: 'core_not_prepared',
+    exit_unavailable: 'exit_unavailable',
+    apply_failed_restored: 'apply_failed_restored',
   },
-  500: { internal_error: 'internal_error' },
+  500: { internal_error: 'internal_error', rollback_failed: 'rollback_failed' },
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -73,6 +112,9 @@ export function isVirtualInterface(value: unknown): value is VirtualInterface {
     typeof value.id === 'string' &&
     typeof value.name === 'string' &&
     typeof value.sourceIp === 'string' &&
+    (value.exitMode === 'socks5' || value.exitMode === 'node') &&
+    typeof value.nodeId === 'string' &&
+    typeof value.nodeName === 'string' &&
     typeof value.socks5Host === 'string' &&
     typeof value.socks5Port === 'number' &&
     typeof value.hasCredentials === 'boolean' &&
@@ -90,7 +132,38 @@ export function isCoreRuntimeStatus(value: unknown): value is CoreRuntimeStatus 
     isRecord(value) &&
     typeof value.ready === 'boolean' &&
     typeof value.version === 'string' &&
-    typeof value.arch === 'string'
+    typeof value.arch === 'string' &&
+    typeof value.running === 'boolean' &&
+    typeof value.runningInterfaces === 'number' &&
+    Number.isSafeInteger(value.runningInterfaces) &&
+    value.runningInterfaces >= 0 &&
+    typeof value.runningVersion === 'string'
+  )
+}
+
+export function isInterfaceDiagnostics(value: unknown): value is InterfaceDiagnostics {
+  if (!isRecord(value)) return false
+  const statuses = new Set(['ok', 'failed', 'skipped'])
+  const overall = new Set(['healthy', 'degraded', 'failed', 'stopped'])
+  return (
+    typeof value.interfaceId === 'string' &&
+    (value.state === 'stopped' || value.state === 'running' || value.state === 'error') &&
+    typeof value.overall === 'string' &&
+    overall.has(value.overall) &&
+    typeof value.checkedAt === 'string' &&
+    Array.isArray(value.checks) &&
+    value.checks.every(
+      (check) =>
+        isRecord(check) &&
+        typeof check.id === 'string' &&
+        typeof check.status === 'string' &&
+        statuses.has(check.status) &&
+        typeof check.message === 'string' &&
+        (check.latencyMs === undefined ||
+          (typeof check.latencyMs === 'number' &&
+            Number.isSafeInteger(check.latencyMs) &&
+            check.latencyMs >= 0)),
+    )
   )
 }
 
@@ -103,7 +176,7 @@ async function interfaceRequest<T>(
 ): Promise<T> {
   const controller = new AbortController()
   let timedOut = false
-  const timer = window.setTimeout(() => {
+  const timer = globalThis.setTimeout(() => {
     timedOut = true
     controller.abort()
   }, timeoutMs)
@@ -143,7 +216,7 @@ async function interfaceRequest<T>(
     if (timedOut) throw new InterfaceApiError('timeout')
     throw new InterfaceApiError('network')
   } finally {
-    window.clearTimeout(timer)
+    globalThis.clearTimeout(timer)
   }
 }
 
@@ -224,5 +297,23 @@ export function stopInterface(id: string): Promise<VirtualInterface> {
     `/api/v1/interfaces/${encodeURIComponent(id)}/stop`,
     { method: 'POST', body: '{}' },
     isVirtualInterface,
+  )
+}
+
+export function restartInterface(id: string): Promise<VirtualInterface> {
+  return interfaceRequest(
+    `/api/v1/interfaces/${encodeURIComponent(id)}/restart`,
+    { method: 'POST', body: '{}' },
+    isVirtualInterface,
+    120_000,
+  )
+}
+
+export function diagnoseInterface(id: string): Promise<InterfaceDiagnostics> {
+  return interfaceRequest(
+    `/api/v1/interfaces/${encodeURIComponent(id)}/diagnostics`,
+    { method: 'GET' },
+    isInterfaceDiagnostics,
+    45_000,
   )
 }

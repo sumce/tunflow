@@ -68,7 +68,9 @@ start_service() {
 	else
 		procd_set_param command "$PROG" -listen "$listen" -data-dir "$data_dir"
 	fi
-	procd_set_param file /etc/config/tunflow
+	# APK post-upgrade calls start. Include the executable so procd also
+	# replaces the old process when its arguments and UCI are unchanged.
+	procd_set_param file /etc/config/tunflow "$PROG"
 	# procd's default respawn policy: 3600s threshold, 5s timeout, 5 retries.
 	procd_set_param respawn
 	# Give the controller time to shut down gracefully and close SQLite.

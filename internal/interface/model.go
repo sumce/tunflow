@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sumce/tunflow/internal/core"
+	"github.com/sumce/tunflow/internal/subscription"
 )
 
 // Interface states are deliberately small: the API only reports running after
@@ -18,6 +19,9 @@ const (
 	StateStopped = "stopped"
 	StateRunning = "running"
 	StateError   = "error"
+
+	ExitModeSocks5 = "socks5"
+	ExitModeNode   = "node"
 )
 
 const (
@@ -34,16 +38,26 @@ const (
 )
 
 var (
-	ErrNotFound     = errors.New("interface: not found")
-	ErrExists       = errors.New("interface: already exists")
-	ErrInvalid      = errors.New("interface: invalid request")
-	ErrCoreNotReady = errors.New("interface: core runtime is not prepared")
-	ErrBackend      = errors.New("interface: runtime backend failed")
-	ErrBusy         = errors.New("interface: runtime operation already in progress")
+	ErrNotFound        = errors.New("interface: not found")
+	ErrExists          = errors.New("interface: already exists")
+	ErrInvalid         = errors.New("interface: invalid request")
+	ErrCoreNotReady    = errors.New("interface: core runtime is not prepared")
+	ErrBackend         = errors.New("interface: runtime backend failed")
+	ErrBusy            = errors.New("interface: runtime operation already in progress")
+	ErrExitUnavailable = errors.New("interface: candidate exit preflight failed")
+	// ErrApplyFailed reports that a running interface rejected the candidate
+	// configuration but the previous configuration was restored and is
+	// running again. ErrRollbackFailed reports the worse case where the
+	// previous configuration could not be restored. Both are mapped to
+	// explicit API errors so a failed switch is never presented as a generic
+	// internal error.
+	ErrApplyFailed    = errors.New("interface: apply failed; previous configuration restored")
+	ErrRollbackFailed = errors.New("interface: previous configuration could not be restored")
 )
 
 var (
 	interfaceNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,31}$`)
+	nodeIDPattern        = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	versionPattern       = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$`)
 	hostnameLabelPattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
 )
@@ -55,6 +69,9 @@ type Interface struct {
 	ID             string    `json:"id"`
 	Name           string    `json:"name"`
 	SourceIP       string    `json:"sourceIp"`
+	ExitMode       string    `json:"exitMode"`
+	NodeID         string    `json:"nodeId"`
+	NodeName       string    `json:"nodeName"`
 	Socks5Host     string    `json:"socks5Host"`
 	Socks5Port     int       `json:"socks5Port"`
 	Socks5Username string    `json:"-"`
@@ -72,6 +89,8 @@ type Interface struct {
 type CreateRequest struct {
 	Name           string
 	SourceIP       string
+	ExitMode       string
+	NodeID         string
 	Socks5Host     string
 	Socks5Port     int
 	Socks5Username string
@@ -83,6 +102,8 @@ type CreateRequest struct {
 type UpdateRequest struct {
 	Name           string
 	SourceIP       string
+	ExitMode       string
+	NodeID         string
 	Socks5Host     string
 	Socks5Port     int
 	Socks5Username string
@@ -92,9 +113,46 @@ type UpdateRequest struct {
 // RuntimeStatus reports the prepared Mihomo executable for the current host
 // architecture. It never exposes filesystem paths.
 type RuntimeStatus struct {
-	Ready   bool   `json:"ready"`
-	Version string `json:"version"`
-	Arch    string `json:"arch"`
+	Ready             bool   `json:"ready"`
+	Version           string `json:"version"`
+	Arch              string `json:"arch"`
+	Running           bool   `json:"running"`
+	RunningInterfaces int    `json:"runningInterfaces"`
+	RunningVersion    string `json:"runningVersion"`
+}
+
+// Diagnostic states are intentionally distinct from the interface lifecycle
+// state. "running" only means the engine and policy were applied; it does not
+// prove that the selected exit can carry traffic.
+const (
+	DiagnosticOK      = "ok"
+	DiagnosticFailed  = "failed"
+	DiagnosticSkipped = "skipped"
+
+	DiagnosticOverallStopped  = "stopped"
+	DiagnosticOverallHealthy  = "healthy"
+	DiagnosticOverallDegraded = "degraded"
+	DiagnosticOverallFailed   = "failed"
+)
+
+// DiagnosticCheck is one live observation for an interface. Status is "ok",
+// "failed" or "skipped"; Message only carries safe, user-facing text.
+type DiagnosticCheck struct {
+	ID        string `json:"id"`
+	Status    string `json:"status"`
+	Message   string `json:"message"`
+	LatencyMs *int   `json:"latencyMs,omitempty"`
+}
+
+// Diagnostics separates the runtime pieces (engine, TUN, policy routing,
+// nftables, firewall4) from exit connectivity and an actual HTTP request
+// through the exit. Overall is healthy only when every required check is ok.
+type Diagnostics struct {
+	InterfaceID string            `json:"interfaceId"`
+	State       string            `json:"state"`
+	Overall     string            `json:"overall"`
+	CheckedAt   time.Time         `json:"checkedAt"`
+	Checks      []DiagnosticCheck `json:"checks"`
 }
 
 // ArtifactSource is implemented by storage.CoreStore. Only verified official
@@ -105,6 +163,32 @@ type ArtifactSource interface {
 	VerifiedArtifactPath(ctx context.Context, version, arch string) (string, core.Artifact, error)
 }
 
+// NodeProvider is implemented by subscription.Manager. It supplies the full
+// private proxy configuration for an interface's selected node.
+type NodeProvider interface {
+	GetNode(ctx context.Context, id string) (subscription.Node, bool, error)
+}
+
+// DelayBackend owns the temporary Mihomo process used for a per-node proxy
+// delay check. The manager generates the config and the backend only starts,
+// queries and stops the process.
+type DelayBackend interface {
+	ProbeNode(ctx context.Context, spec DelaySpec) (int, error)
+}
+
+type DelaySpec struct {
+	BinaryPath  string
+	RuntimeDir  string
+	ConfigPath  string
+	LogPath     string
+	ControlPort int
+	Secret      string
+	ProxyName   string
+	ProxyGroup  string
+	// Preflight permits a second independent target during an exit change.
+	Preflight bool
+}
+
 // Backend owns the platform-specific Mihomo process, TUN device and policy
 // routing. Tests substitute a fake implementation; non-Linux builds return a
 // clear unsupported error instead of pretending the data path works.
@@ -112,10 +196,14 @@ type Backend interface {
 	FreeBytes(path string) (uint64, error)
 	VerifyCore(ctx context.Context, binaryPath, version string) error
 	CheckConflicts(ctx context.Context, spec EngineSpec) error
+	// A transition guard outlives policy cleanup and a failed rollback.
+	ProtectTraffic(ctx context.Context, spec EngineSpec) error
+	ReleaseTraffic(ctx context.Context, interfaceID string) error
 	StartEngine(ctx context.Context, spec EngineSpec) (EngineHandle, error)
 	InstallPolicy(ctx context.Context, spec EngineSpec) error
 	RepairPolicy(ctx context.Context, spec EngineSpec) error
 	VerifyPolicy(ctx context.Context, spec EngineSpec) error
+	DiagnosePolicy(ctx context.Context, spec EngineSpec) []DiagnosticCheck
 	StopEngine(ctx context.Context, handle EngineHandle) error
 	RemovePolicy(ctx context.Context, spec EngineSpec) error
 	RemoveDevice(ctx context.Context, spec EngineSpec) error
@@ -133,6 +221,9 @@ type EngineSpec struct {
 	Name         string
 	Device       string
 	SourceIP     string
+	ExitMode     string
+	NodeID       string
+	NodeConfig   map[string]any
 	Socks5Host   string
 	Socks5Port   int
 	Username     string
@@ -163,12 +254,32 @@ func currentArch() string {
 func normalizeCreate(req CreateRequest) (CreateRequest, error) {
 	req.Name = strings.TrimSpace(req.Name)
 	req.SourceIP = strings.TrimSpace(req.SourceIP)
+	req.ExitMode = strings.ToLower(strings.TrimSpace(req.ExitMode))
+	if req.ExitMode == "" {
+		req.ExitMode = ExitModeSocks5
+	}
 	req.Socks5Host = strings.TrimSpace(req.Socks5Host)
+	req.NodeID = strings.TrimSpace(req.NodeID)
 	if err := validateName(req.Name); err != nil {
 		return req, err
 	}
 	if err := validateSourceIP(req.SourceIP); err != nil {
 		return req, err
+	}
+	switch req.ExitMode {
+	case ExitModeSocks5:
+		req.NodeID = ""
+	case ExitModeNode:
+		if !nodeIDPattern.MatchString(req.NodeID) {
+			return req, invalid("nodeId is required and must reference a known node")
+		}
+		req.Socks5Host = ""
+		req.Socks5Port = 0
+		req.Socks5Username = ""
+		req.Socks5Password = ""
+		return req, nil
+	default:
+		return req, invalid("exitMode must be socks5 or node")
 	}
 	host, err := normalizeSocks5Host(req.Socks5Host)
 	if err != nil {
@@ -185,16 +296,28 @@ func normalizeCreate(req CreateRequest) (CreateRequest, error) {
 }
 
 func normalizeUpdate(req UpdateRequest, existing Interface) (UpdateRequest, error) {
+	exitMode := strings.TrimSpace(req.ExitMode)
+	if exitMode == "" {
+		// An update without exitMode keeps the currently selected mode. This
+		// keeps older API clients (always socks5) working while allowing a
+		// node-mode interface to be renamed without silently switching modes.
+		exitMode = existing.ExitMode
+	}
+	nodeID := strings.TrimSpace(req.NodeID)
+	if nodeID == "" && exitMode == ExitModeNode && strings.TrimSpace(req.ExitMode) == "" {
+		nodeID = existing.NodeID
+	}
 	normalized, err := normalizeCreate(CreateRequest{
-		Name: req.Name, SourceIP: req.SourceIP, Socks5Host: req.Socks5Host,
-		Socks5Port: req.Socks5Port, Socks5Username: req.Socks5Username,
-		Socks5Password: req.Socks5Password,
+		Name: req.Name, SourceIP: req.SourceIP, ExitMode: exitMode, NodeID: nodeID,
+		Socks5Host: req.Socks5Host, Socks5Port: req.Socks5Port,
+		Socks5Username: req.Socks5Username, Socks5Password: req.Socks5Password,
 	})
 	if err != nil {
 		return req, err
 	}
 	// Clearing both credential fields keeps the stored credential pair.
-	if normalized.Socks5Username == "" && normalized.Socks5Password == "" {
+	if normalized.ExitMode == ExitModeSocks5 &&
+		normalized.Socks5Username == "" && normalized.Socks5Password == "" {
 		normalized.Socks5Username = existing.Socks5Username
 		normalized.Socks5Password = existing.Socks5Password
 	}
@@ -203,6 +326,7 @@ func normalizeUpdate(req UpdateRequest, existing Interface) (UpdateRequest, erro
 	}
 	return UpdateRequest{
 		Name: normalized.Name, SourceIP: normalized.SourceIP,
+		ExitMode: normalized.ExitMode, NodeID: normalized.NodeID,
 		Socks5Host: normalized.Socks5Host, Socks5Port: normalized.Socks5Port,
 		Socks5Username: normalized.Socks5Username, Socks5Password: normalized.Socks5Password,
 	}, nil

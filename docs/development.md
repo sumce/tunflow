@@ -1,10 +1,12 @@
 # TunFlow 开发指南
 
-> 状态：开发基线（M0）  
-> 更新日期：2026-12-17  
-> 相关文档：[README](../README.md)、[架构设计](architecture.md)、[路线图](roadmap.md)、[贡献指南](../CONTRIBUTING.md)、[OpenAPI 契约](../api/openapi.yaml)
+> 状态：0.1.0-alpha.2
+> 更新日期：2026-12-18
+> 相关文档：[README](../README.md)、[架构设计](architecture.md)、[路线图](roadmap.md)、[快速开始](getting-started.md)、[接口切换事务 ADR](adr/0004-interface-switch-transactions.md)、[贡献指南](../CONTRIBUTING.md)、[OpenAPI 契约](../api/openapi.yaml)
 
-本文档说明如何在本地开发、构建和测试 TunFlow，以及连接 OpenWrt 测试环境调试时必须遵守的安全注意事项。当前仓库处于 M0 开发基线阶段，只有 Controller 与 WebUI 骨架可运行；命令与目录如随实现变化，请以实际代码和 CI 为准并同步更新本文档。
+本文档说明如何在本地开发、构建和测试 TunFlow，以及连接 OpenWrt 测试环境调试时必须遵守的安全注意事项。当前 alpha.2 已包含单接口 TUN/SOCKS5/节点运行时、订阅/节点管理、接口切换保护/诊断、首次使用引导和真实 WebUI 页面；多接口、代理组与完整内核更新策略仍在后续里程碑中，请以实际代码和 CI 为准并同步更新本文档。
+
+接手画布任务先读[画布编排](canvas.md)、[界面设计规范](../DESIGN.md)和 [ADR-0005](adr/0005-canvas-and-openwrt.md)。后文涉及静态示意图和单来源的说明仅适用于 alpha.2 基线。
 
 ## 1. 环境要求
 
@@ -14,12 +16,12 @@
 | Node.js | 24+ | 仅开发与构建 WebUI；CI 使用 Node 24 |
 | npm | 随 Node.js 提供（当前开发机为 npm 11） | 前端依赖、lint 与构建 |
 | Git | 任意较新版本 | 版本管理 |
-| OpenWrt 测试环境 | 25.12.x x86_64（可选） | 后续 TUN/路由/内核能力的实验室验收；M0 不需要 |
+| OpenWrt 测试环境 | 25.12.x x86_64（可选，设备验收需要） | TUN/路由/内核/订阅与节点能力的实验室验收 |
 
 说明：
 
 - **路由器运行时不安装 Node.js、Docker 或外部数据库**。Node.js 仅在开发机构建 WebUI 时使用；WebUI 构建产物由 Go `embed` 编入二进制。
-- **无需预先安装 Mihomo**：M0 不运行代理内核；M1 起内核由 TunFlow 自行下载、校验和安装，不依赖 OpenWrt 软件源的 `mihomo` 包。
+- **无需预先安装 Mihomo**：内核由 TunFlow 自行下载、校验，并从已验证归档提取运行，不依赖 OpenWrt 软件源的 `mihomo` 包；自动更新/版本切换/回滚仍未实现。
 - 当前无 CGO 依赖：SQLite 使用 `modernc.org/sqlite`，可用 `CGO_ENABLED=0` 构建。不要引入需要 CGO 的依赖，除非先在 issue/ADR 中评估 OpenWrt 交叉编译影响。
 - Windows 开发提示：
   - 若 PowerShell 因执行策略禁止运行 `.ps1` 脚本，请使用 `npm.cmd` 代替 `npm`（例如 `npm.cmd run lint`）。
@@ -32,6 +34,7 @@
 git clone https://github.com/sumce/tunflow.git tunflow
 cd tunflow
 
+# 如任务依赖尚未合并的功能，先切换到对应基线分支。
 # Go 依赖（首次运行或 go.mod 变化后）
 go mod download
 
@@ -82,7 +85,7 @@ npm run dev
 
 - Vite 开发服务器默认监听 `5173` 端口（端口被占用时 Vite 可能自动选择下一个可用端口，以终端输出为准）。
 - 开发服务器将 `/api` 代理到 `http://127.0.0.1:8080`。**请先启动 Controller**，否则概览页会显示 Controller 离线（这是如实反映状态，不是错误）。
-- 打开 <http://localhost:5173>：概览页请求 `/api/v1/health` 并显示连接状态；其余功能页当前为规划中占位。
+- 打开 <http://localhost:5173>：概览页请求 `/api/v1/health` 并显示连接状态和首次使用进度；接口、订阅、节点、内核管理页读取真实 Controller 数据，拓扑与监控诊断页明确标记为示意/规划中。
 - 如果修改了后端监听端口，需要同步调整 `web/vite.config.ts` 中的代理目标（`API_PROXY_TARGET`，默认 `http://127.0.0.1:8080`）；否则 `/api` 请求会发往错误端口。
 - 可用 `npm run preview` 在 `4173` 端口预览构建产物（同样将 `/api` 代理到 `http://127.0.0.1:8080`，并支持 SPA 路由回退）。
 - WebUI 使用 `BrowserRouter` history 路由；直接访问或刷新 `/interfaces`、`/topology` 等深链需要 SPA 回退。Vite dev/preview 已支持该回退，Controller 托管时也会把未知的非 `/api` 路径回退到 `index.html`。
@@ -146,6 +149,17 @@ curl http://127.0.0.1:8080/api/v1/health
 curl http://127.0.0.1:8080/api/v1/system/info
 ```
 
+当前新增的接口相关端点：
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| `GET` | `/api/v1/core/runtime` | 已准备内核、架构和真实运行状态（`running`/`runningInterfaces`/`runningVersion`） |
+| `POST` | `/api/v1/interfaces/{id}/restart` | 以当前配置重启接口 |
+| `GET` | `/api/v1/interfaces/{id}/diagnostics` | 分层检查内核、TUN、策略路由、nftables、firewall4、出口连通性和代理出网 |
+| `POST` | `/api/v1/nodes/{id}/delay` | 节点延迟检测；超时与不可用分别返回 `delay_timeout`/`delay_unavailable` |
+
+运行中切换节点或 SOCKS5 配置时，候选配置会先启动并验证，再提交接口行；旧/新节点由 `node_guards` 保护，切换和回滚不依赖 HTTP 请求的取消。具体设计与失败语义见 [ADR-0004](adr/0004-interface-switch-transactions.md)。
+
 ## 5. 构建
 
 ### 5.1 构建 WebUI
@@ -187,7 +201,7 @@ $env:GOARCH = 'amd64'
 go build -tags embedweb -o bin/tunflow-linux-amd64 ./cmd/tunflow
 ```
 
-上述 `linux/amd64` 嵌入构建已在开发机（Windows）上验证可产出 ELF 二进制（`CGO_ENABLED=0`，含内嵌 WebUI），但**尚未在 OpenWrt 上运行验证**；M0 阶段仅用于准备后续测试环境。ARM64 目标在 M2/M5 阶段按路线图验证；交叉编译到 `linux/arm64` 需自行确认 Go 工具链支持，同样以实测为准。Mihomo 内核不随二进制打包，由 TunFlow 自行下载。
+上述 `linux/amd64` 嵌入构建已在开发机（Windows）上验证可产出 ELF 二进制（`CGO_ENABLED=0`，含内嵌 WebUI）。0.1.0-alpha.1 的 OpenWrt x86_64 APK 已由负责人实际安装验收；alpha.2 设备回归仍需按 PR 与验收记录确认。ARM64 目标在后续阶段验证；交叉编译到 `linux/arm64` 需自行确认 Go 工具链支持。Mihomo 内核不随二进制打包，由 TunFlow 自行下载。
 
 ## 6. 测试与检查
 
@@ -201,7 +215,7 @@ go test ./...
 CGO_ENABLED=0 go build ./cmd/tunflow
 
 # 竞态检测（需要 CGO 工具链；Linux/CI/WSL 执行）
-go test -race ./internal/core ./internal/storage ./internal/api ./internal/server
+go test -race ./internal/core ./internal/storage ./internal/api ./internal/server ./internal/subscription ./internal/interface
 
 # WebUI
 cd web
@@ -227,17 +241,17 @@ cd ..
 CI 定义在 [.github/workflows/ci.yml](../.github/workflows/ci.yml)，在 `push` 与 `pull_request` 时触发，包含三个 job：
 
 - **web**：`ubuntu-latest`、Node 24，在 `web/` 下执行 `npm ci`、`npm test`、`npm run lint`、`npm run build`，并上传 `web/dist` 为 `web-dist` artifact。
-- **go**：Go 版本由 `go.mod` 决定（`go-version-file: go.mod`），在 `CGO_ENABLED=0` 下执行 `go test ./...`、`go test -tags integration ./tests/integration/...`、`go vet ./...`、`go build ./cmd/tunflow`；另以 `CGO_ENABLED=1 go test -race ./internal/core ./internal/storage ./internal/api ./internal/server` 与 `go test -race -tags integration ./tests/integration/...` 运行竞态检测（仅该步骤启用 CGO，不改变无 CGO 的控制器构建）。
+- **go**：Go 版本由 `go.mod` 决定（`go-version-file: go.mod`），在 `CGO_ENABLED=0` 下执行 `go test ./...`、`go test -tags integration ./tests/integration/...`、`go vet ./...`、`go build ./cmd/tunflow`；另以 `CGO_ENABLED=1 go test -race ./internal/core ./internal/storage ./internal/api ./internal/server ./internal/subscription ./internal/interface` 与 `go test -race -tags integration ./tests/integration/...` 运行竞态检测（仅该步骤启用 CGO，不改变无 CGO 的控制器构建）。
 - **embedded-binary**：依赖 `web` 与 `go` 两个 job；下载 `web-dist` artifact 到 `web/dist`，校验 `web/dist/index.html` 存在，以 `CGO_ENABLED=0 go build -tags embedweb -o bin/tunflow ./cmd/tunflow` 构建单二进制并上传为 `tunflow-linux-amd64` artifact。
 
-工作流只申请最小权限（`contents: read`），不发布 release、不签名、不使用密钥；OpenWrt SDK 打包暂不在 CI 范围内。并发组为 `ci-<workflow>-<ref>`，只有 `pull_request` 事件会取消进行中的旧运行，`push` 运行允许完成。CI 与本地检查应保持一致；本地通过后再推送。仓库首次 `main` 推送已触发并通过全部三个 job（2026-12-17，[run 50045193953](https://github.com/sumce/tunflow/actions/runs/50045193953)）；后续变更仍以 Actions 的实际结果为准。
+工作流只申请最小权限（`contents: read`），不发布 release、不签名、不使用密钥。OpenWrt SDK 打包由独立的 [openwrt-apk.yml](../.github/workflows/openwrt-apk.yml) 从当前 checkout 的前后端源码构建并上传 Artifact，不发布 Release。并发组为 `ci-<workflow>-<ref>`，只有 `pull_request` 事件会取消进行中的旧运行，`push` 运行允许完成。CI 与本地检查应保持一致；本地通过后再推送。后续变更以 Actions 的实际结果为准。
 
 ### 6.4 手工验收清单（M0）
 
 1. `go run ./cmd/tunflow` 启动成功，日志无错误，`./data/tunflow.db` 被创建。
 2. `curl http://127.0.0.1:8080/api/v1/health` 返回 `status=ok`；`/api/v1/system/info` 字段完整。
 3. `cd web && npm run dev` 启动后，概览页显示 Controller 在线；停止 Controller 后刷新或等待状态变为离线，页面不编造数据。
-4. 访问 `/interfaces`、`/subscriptions`、`/nodes`、`/topology`、`/diagnostics`、`/settings`：页面可加载；规划中的功能页明确标注“规划中”，网络编排页明确标注“示意图 / 非真实拓扑”。
+4. 访问 `/interfaces`、`/subscriptions`、`/nodes`、`/topology`、`/diagnostics`、`/settings`：页面可加载；接口/订阅/节点读写真实 Controller 数据，规划中的功能页明确标注“规划中”，网络编排页明确标注“示意图 / 非真实拓扑”。
 5. 切换中英文与浅色/深色/跟随系统，刷新后偏好保留。
 6. 移动端宽度下导航可用（抽屉导航）。
 7. 构建内嵌二进制并停掉 Vite 后，直接访问 `http://127.0.0.1:8080` 仍可使用 WebUI。
@@ -247,6 +261,13 @@ CI 定义在 [.github/workflows/ci.yml](../.github/workflows/ci.yml)，在 `push
 
 - 离线自动化：`go test -count=1 ./...`（含 core/config、storage、api、server 与 cmd）；`go test -tags integration ./tests/integration/...` 运行跨包集成测试（若已补充）；前端 `cd web && npm test`。
 - 手工/真实网络：按 [tests/M1.1-B-acceptance.md](../tests/M1.1-B-acceptance.md) 的 §3 在隔离数据目录完成版本解析、下载、独立字节数/SHA-256 核对、刷新、重启、取消/重试与错误提示，并记录环境与脱敏结果；本轮宿主 Windows 记录见 [Spike 003](spikes/003-core-download-smoke.md)。OpenWrt 设备运行本轮未执行，不得在缺少记录时宣称已通过。
+
+### 6.6 单接口切换与诊断回归
+
+- `go test -count=1 ./internal/interface` 覆盖运行中切换的并发节点保护、请求取消后回滚、候选数据库写入失败后的回滚、回滚失败分类、重启和诊断分层。
+- `go test -count=1 ./internal/api` 覆盖接口诊断/重启端点、`apply_failed_restored`/`rollback_failed` 和节点延迟错误码。
+- `go test -count=1 ./internal/storage` 覆盖 v5 `node_guards` 迁移、删除保护，以及既有数据库升级。
+- 这些测试只使用本地 `httptest`/临时 SQLite/模拟后端，不依赖真实设备、真实订阅或外网。真实 OpenWrt 上的 TUN、策略路由、fw4、实际设备出网和重启恢复仍必须按 [快速开始](getting-started.md) 与 OpenWrt 验收清单执行。
 
 ## 7. 仓库结构
 
@@ -264,7 +285,7 @@ CI 定义在 [.github/workflows/ci.yml](../.github/workflows/ci.yml)，在 `push
 │   ├── network/               [规划] TUN、策略路由、nftables/fw4
 │   ├── orchestration/         [规划] Engine 调度与配置事务
 │   ├── routing/               [规划] 路由与规则
-│   ├── subscription/          [规划] 订阅与节点
+│   ├── subscription/          订阅解析/刷新、节点去重与来源、手动节点
 │   └── monitor/               [规划] 监控与诊断
 ├── web/                       React + TypeScript + Vite WebUI
 │   ├── src/                   页面、组件、状态、国际化与 API 客户端
@@ -272,7 +293,7 @@ CI 定义在 [.github/workflows/ci.yml](../.github/workflows/ci.yml)，在 `push
 │   ├── embed_stub.go          默认构建：不嵌入 WebUI
 │   └── README.md              前端开发说明
 ├── tests/                     集成测试计划、验收清单与离线集成测试
-├── openwrt/                   OpenWrt 打包骨架（draft，未在 SDK 中验证）
+├── openwrt/                   OpenWrt x86_64 APK 构建、procd/UCI 与卸载清理
 ├── docs/
 │   ├── architecture.md        架构设计
 │   ├── domain-model.md        领域模型与不变量
@@ -288,11 +309,11 @@ CI 定义在 [.github/workflows/ci.yml](../.github/workflows/ci.yml)，在 `push
 └── README.md
 ```
 
-`internal/` 下规划模块当前只有 `doc.go` 说明边界，不含运行逻辑；不要把它们当作已实现能力。接口相关 Go 代码使用 `iface` 作为包名，避免与 Go 关键字 `interface` 冲突；仓库目录仍为 `internal/interface`。
+`internal/` 下的 `network`、`orchestration`、`routing`、`monitor` 仍是规划占位，不应视为已实现能力；接口相关 Go 代码使用 `iface` 作为包名，避免与 Go 关键字 `interface` 冲突；仓库目录仍为 `internal/interface`。
 
 ## 8. 数据、配置与本地凭据
 
-- **数据目录**：本地开发默认 `./data`（可用 `-data-dir`/`TUNFLOW_DATA_DIR` 修改），当前保存 SQLite 数据库 `tunflow.db`（含迁移记录与最小 `settings` 表）。后续内核、Engine 配置等数据也会落在该目录，详见架构与 ADR-0003。OpenWrt 打包骨架通过 UCI `/etc/config/tunflow` 配置 `listen`、`data_dir`（默认 `/srv/tunflow`，init 脚本以 `0700` 创建）与 `enabled`，不传 `-web-dir`；详见 [openwrt/README.md](../openwrt/README.md)。
+- **数据目录**：本地开发默认 `./data`（可用 `-data-dir`/`TUNFLOW_DATA_DIR` 修改），保存 SQLite 数据库 `tunflow.db`（接口、订阅、节点与来源、设置和内核任务/工件元数据）及已校验的内核归档。运行时提取的内核、接口配置与节点探针目录位于 `runtime_dir`。OpenWrt 通过 UCI `/etc/config/tunflow` 配置 `listen`、`data_dir`（默认 `/srv/tunflow`，init 脚本以 `0700` 创建）、`runtime_dir`（默认 `/tmp/tunflow-runtime`）与 `enabled`，不传 `-web-dir`；详见 [openwrt/README.md](../openwrt/README.md)。
 - **重置本地状态**：停止 Controller 后删除本地数据目录即可（不要删除共享环境的数据目录）。
 - **本地实验信息**：OpenWrt 测试机地址、SSH 配置、测试凭据等只能保存在仓库外或未跟踪的本地文件中；仓库 `.gitignore` 已忽略 `.env`、`.env.*`、`*.pem`、`*.key` 等，但忽略规则不是安全边界，提交前仍需用 `git status`/`git diff --cached` 确认。
 - **不要**把真实路由器配置（`/etc/config/network`、`/etc/config/firewall` 等）、真实订阅内容、抓包或带凭据的日志复制进仓库、issue、PR 或文档。
@@ -303,12 +324,14 @@ CI 定义在 [.github/workflows/ci.yml](../.github/workflows/ci.yml)，在 `push
 
 后续 M1+ 的 TUN、策略路由、nftables、Mihomo 与内核更新必须在真实 OpenWrt 测试环境验证。实验环境参考 [Spike 001](spikes/001-tun-runtime.md)（OpenWrt 25.12.6 x86_64 虚拟机，4 vCPU / 8 GiB，overlay 约 86 MiB，Mihomo v1.19.35），但请以你当前使用的测试环境为准。
 
+安装、升级到首次代理上网的用户步骤见 [快速开始](getting-started.md)；本文档只记录开发和调试注意事项。不要把测试环境地址、订阅或节点凭据写入该文档或仓库。
+
 ### 9.1 环境与访问
 
 - **只用专用测试路由器/虚拟机**，不要在生产路由器、家庭主路由或他人共用的设备上做破坏性实验。优先使用可快照/可回滚的虚拟机。
 - **保留带外访问**：路由和防火墙实验可能导致 SSH 断连。开始前确认有 VM 控制台或串口/物理控制台可用；必要时准备超时自动重启/回滚脚本（例如在确认安全的前提下安排定时恢复），避免把自己锁在设备外。
 - **SSH 凭据不落仓库**：使用 SSH 密钥（放在 `~/.ssh` 或 ssh-agent），不要把密码写进命令、脚本、文档或提交历史；不要在脚本里使用明文密码或 `sshpass`。将测试机别名放在仓库外的 `~/.ssh/config`。
-- **保持 Controller 绑定回环地址**：M0 Controller 没有认证。需要从开发机访问测试机上的 Controller 时，优先使用 SSH 本地端口转发，例如：
+- **保持 Controller 绑定回环地址**。当前 Controller 没有认证。需要从开发机访问测试机上的 Controller 时，优先使用 SSH 本地端口转发，例如：
 
   ```sh
   ssh -N -L 8080:127.0.0.1:8080 root@<lab-router>

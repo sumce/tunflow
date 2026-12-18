@@ -2,7 +2,11 @@
 
 TunFlow 的 Web 管理界面：面向 OpenWrt 的多虚拟接口代理管理与网络编排平台的控制台。本目录是独立的 Vite 前端工程，构建产物位于 `web/dist`，由 Go Controller 通过 `embed` 嵌入为单二进制静态资源。
 
-> 当前阶段：**M1.1-B 前端**。WebUI 支持主题和语言偏好、Controller 健康检查、手动查询 Mihomo 发布信息，以及按需下载并校验所选版本、查看实时进度、取消与重试、查看已校验的本地工件。虚拟接口、订阅、节点与策略、监控诊断均为明确标注的“规划中”占位页；网络编排页只包含明确标注的静态架构示意图。界面**不展示任何模拟的接口、订阅、节点或流量数据**。
+> 当前阶段：**0.1.0-alpha.2 前端**。WebUI 支持主题和语言偏好、Controller 健康检查、首次使用引导、虚拟接口（SOCKS5 或节点出口、重启、连接检测与切换失败提示）、多订阅导入/刷新/编辑、节点聚合/筛选/手动添加/延迟检测（含超时与不可用区分），以及内核版本查询、下载/校验、工件查看和真实运行状态。监控诊断仍为明确标注的“规划中”页面；网络编排页只包含明确标注的静态架构示意图。界面**不展示任何模拟的接口、订阅、节点或流量数据**。
+
+## 下一次交付
+
+按[界面设计规范](../DESIGN.md)和[画布交互与验收](../docs/canvas.md)实现 `/topology`。复用 React Flow，读取真实接口与节点，支持改接、保存草稿和应用。画布与属性栏编辑同一份策略。后文静态示意图的描述仅记录 alpha.2 现状。
 
 ## 技术栈
 
@@ -42,7 +46,7 @@ npm.cmd run dev
 | `npm.cmd run dev` | 启动 Vite 开发服务器（5173，`/api` 代理到 `127.0.0.1:8080`，已开启 WS 代理） |
 | `npm.cmd run build` | `tsc -b && vite build`，类型检查并输出 `web/dist` |
 | `npm.cmd run lint` | 使用 `oxlint` 检查（等价 ESLint 的轻量 lint 配置，见 `.oxlintrc.json`） |
-| `npm.cmd test` | 使用 Node.js 内置测试运行器离线验证版本查询客户端、内核下载/工件客户端、下载任务轮询控制器和文件大小格式化 |
+| `npm.cmd test` | 使用 Node.js 内置测试运行器离线验证版本查询、内核下载/工件、接口/订阅/节点客户端（含诊断/重启/错误码）、下载任务轮询控制器和文件大小格式化 |
 | `npm.cmd run typecheck` | 仅执行 `tsc -b` 类型检查 |
 | `npm.cmd run preview` | 预览 `web/dist`（4173，同样代理 `/api`，支持 SPA 路由回退） |
 
@@ -50,13 +54,13 @@ npm.cmd run dev
 
 | 路由 | 页面 | 当前状态 |
 | --- | --- | --- |
-| `/` | 概览 | **可用**：Controller 健康检查（真实 `/api/v1/health` 响应）、模块入口、开发阶段说明 |
-| `/interfaces` | 虚拟接口 | 规划中：展示来自架构文档的计划能力，无模拟数据 |
-| `/subscriptions` | 订阅 | 规划中：同上 |
-| `/nodes` | 节点与策略 | 规划中：同上 |
+| `/` | 概览 | **可用**：Controller 健康检查（真实 `/api/v1/health` 响应）、首次使用引导（真实内核/订阅/节点/接口状态）、模块入口 |
+| `/interfaces` | 虚拟接口 | **可用**：单接口生命周期、SOCKS5 或真实节点出口、启动/停止/重启/删除、运行中切换失败提示、分层连接与代理出网检测 |
+| `/subscriptions` | 订阅 | **可用**：HTTPS/本地 YAML 导入、刷新、编辑、删除、脱敏来源与更新状态 |
+| `/nodes` | 节点 | **可用**：节点搜索/协议/来源筛选、手动节点、真实 Mihomo 延迟检测；代理组/策略仍规划中 |
 | `/topology` | 网络编排 | **示意预览**：明确标注的 React Flow 静态架构示意图（非真实拓扑） |
 | `/diagnostics` | 监控诊断 | 规划中：同上 |
-| `/cores` | 内核管理 | **可用**：查询 Linux 发布版本与 SHA-256；点击“下载”后由 Controller 下载并校验所选版本的压缩包，展示实时进度、取消/重试与已校验工件（需要 Controller 提供对应接口） |
+| `/cores` | 内核管理 | **可用**：查询 Linux 发布版本与 SHA-256；点击“下载”后由 Controller 下载并校验压缩包，展示实时进度、取消/重试与已校验工件；准备运行时并显示内核真实运行状态 |
 | `/settings` | 设置 | **可用**：主题（浅色/深色/跟随系统）、语言（简体中文/English）、版本与项目信息 |
 | `*` | 404 | 未匹配路径提示，可返回概览 |
 
@@ -80,7 +84,9 @@ web/
 │   ├── components/
 │   │   ├── layout/              # AppShell、Sidebar、MobileNav、Topbar、菜单、BrandMark
 │   │   ├── ui/                  # Button、Badge、IconTile、Panel、PageHeader
-│   │   ├── cores/               # 发布信息、下载任务/工件展示与 SHA-256 复制
+│   │   ├── cores/               # 发布信息、下载任务/工件展示、运行时准备与 SHA-256 复制
+│   │   ├── interfaces/          # 接口诊断检查面板
+│   │   ├── overview/            # 首次使用引导
 │   │   ├── health/              # ControllerHealthCard、ControllerStatusBadge
 │   │   ├── topology/            # SchematicFlow（React Flow 自定义节点与静态边）
 │   │   └── pages/               # PlannedModulePage（规划中模块的诚实占位模板）
@@ -203,12 +209,39 @@ go build -tags embedweb -o bin/tunflow ./cmd/tunflow
 | 真实 Controller + 浏览器联调 | **未执行**：本轮仅完成离线单测、静态检查与构建 |
 | OpenWrt 设备实测 | **未执行** |
 
+### 0.1.0-alpha.2 前端验证记录（2026-12-18）
+
+| 命令 / 检查 | 结果 |
+| --- | --- |
+| `npm.cmd test` | 通过：7 个测试文件共 60 项测试（新增接口、订阅、节点 API 客户端契约测试） |
+| `npm.cmd run lint` | 通过：69 个文件，0 errors / 0 warnings |
+| `npm.cmd run typecheck` | 通过：`tsc -b` 无错误 |
+| `npm.cmd run build` | 通过：生成 `web/dist`；仅有既有的主包体积与 `react-compiler-runtime` 模块指令警告 |
+| 真实 Controller + 浏览器联调 | **未执行**：本轮完成离线契约测试、静态检查与构建；真实订阅/节点交互由负责人在 OpenWrt 设备验收 |
+| OpenWrt 设备实测 | **未执行** |
+
+### 日常试用补强验证记录（2026-12-18）
+
+| 命令 / 检查 | 结果 |
+| --- | --- |
+| `npm.cmd test` | 通过：7 个测试文件共 62 项（新增接口诊断/重启/运行时状态和节点延迟错误映射） |
+| `npm.cmd run lint` | 通过：71 个文件，0 errors / 0 warnings |
+| `npm.cmd run typecheck` | 通过：`tsc -b` 无错误 |
+| `npm.cmd run build` | 通过：退出码 0，仅有既有主包体积与依赖指令警告 |
+| 真实 Windows Controller + 无头 Edge | 通过：概览首用引导、订阅表单导入本地 YAML、节点列表、无内核时点击延迟测试显示准确错误、从官方源查询并下载校验 Mihomo v1.19.35、下载完成后“准备运行时”在无需刷新页面时立即可用；无页面 JS 异常，预期 409 之外无控制台错误 |
+| 本地 API 夹具 + 无头 Edge | 通过：接口诊断、停止/启动/重启、切换节点、切换失败回滚提示、英文浅色主题、390px 移动端布局；所有页面无 JS 异常；接口请求失败只有预期 409 |
+| OpenWrt 设备实测 | **未执行**：当前环境无法访问指定 OpenWrt 测试机；真实 TUN/策略路由/fw4 出网与设备验收仍需真机确认 |
+
+> 接口运行态截图来自本地 API 夹具（使用真实 WebUI/Controller API/状态机，但运行时后端为测试替身），仅用于前端交互验证，不作为 OpenWrt 真机验收结果。
+
 ## 已知事项与后续
 
 - 认证、CSRF 与 LAN 暴露防护由 Controller/反向代理负责（见 `docs/architecture.md` 安全模型）；WebUI 当前不包含登录态。
-- 内核管理已支持查询发布版本、按需下载并校验压缩包、查看本地工件；**安装、激活、切换与回滚尚未开放**。下载进度由 Controller 保存在内存中，刷新页面可恢复当前活动任务；Controller 重启后未完成任务会按接口标记为失败并可在页面重试，已校验工件仍由 artifacts 接口返回。
+- 内核管理已支持查询发布版本、按需下载并校验压缩包、查看本地工件、准备运行时并显示真实运行状态；下载完成后“准备运行时”会立即使用刚更新的工件列表，无需刷新页面。**自动更新、版本切换与回滚尚未开放**。下载进度由 Controller 保存在内存中，刷新页面可恢复当前活动任务；Controller 重启后未完成任务会按接口标记为失败并可在页面重试，已校验工件仍由 artifacts 接口返回。
+- 订阅/节点页只展示 Controller 返回的真实订阅来源、节点和状态；原始订阅 URL、本地 YAML、节点凭据不会返回给前端。节点延迟检测依赖 Controller 中已校验的 Mihomo 归档，首次检测可能自动准备运行时。
+- 接口页的“检测连接”调用 `/api/v1/interfaces/{id}/diagnostics`，把运行层、节点连通性和代理出网分开呈现；它不会替代指定测试设备上的实际访问验收。运行中切换失败会显示已恢复或回滚失败，不会把已停止的接口继续显示为运行中。
 - 下载任务界面依赖 M1.1-B 新增的 Controller 接口；旧版 Controller 返回 `404 not_found` 时会显示“当前 Controller 尚未提供内核下载接口”。
 - 下载任务创建/取消请求的客户端超时为 30 秒，读取任务与工件为 15 秒；取消请求超时或失败后界面提示错误并重新读取任务列表，以服务端状态为准（任务可能已在 Controller 中完成）。
-- 真实拓扑数据、监控指标与 ECharts 图表将在 M2/M4 阶段接入；当前路由与模块入口已预留。
+- 可执行画布优先交付。监控指标与 ECharts 图表另行排期，详见[路线图](../docs/roadmap.md)。
 - 主题/语言偏好仅保存在当前浏览器 `localStorage`，不会同步到 Controller（M0 范围）。
 - 依赖版本以 `web/package-lock.json` 为准；升级主版本（尤其是 TypeScript、Vite、Tailwind、React Flow）时请重新执行 `npm.cmd run lint`、`npm.cmd run typecheck`、`npm.cmd run build` 并回归交互巡检。

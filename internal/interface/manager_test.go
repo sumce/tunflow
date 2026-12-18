@@ -6,12 +6,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sumce/tunflow/internal/core"
 	"github.com/sumce/tunflow/internal/storage"
+	"github.com/sumce/tunflow/internal/subscription"
 )
 
 type fakeArtifacts struct {
@@ -51,11 +53,17 @@ type fakeBackend struct {
 	handle            *fakeHandle
 	started           []EngineSpec
 	failSource        string
+	failNodeID        string
 	stopped           int
+	protected         string
+	protectErr        error
+	stopProtected     bool
 	conflictErr       error
 	installCalls      int
 	repairCalls       int
 	verifyNeedsRepair bool
+	startHook         func(EngineSpec) error
+	diagnose          []DiagnosticCheck
 }
 
 func (f *fakeBackend) FreeBytes(string) (uint64, error)                 { return 1 << 40, nil }
@@ -65,11 +73,37 @@ func (f *fakeBackend) CheckConflicts(context.Context, EngineSpec) error {
 	defer f.mu.Unlock()
 	return f.conflictErr
 }
-func (f *fakeBackend) StartEngine(_ context.Context, spec EngineSpec) (EngineHandle, error) {
+func (f *fakeBackend) ProtectTraffic(_ context.Context, spec EngineSpec) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.protectErr != nil {
+		return f.protectErr
+	}
+	f.protected = spec.InterfaceID
+	return nil
+}
+func (f *fakeBackend) ReleaseTraffic(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.protected == id {
+		f.protected = ""
+	}
+	return nil
+}
+func (f *fakeBackend) StartEngine(ctx context.Context, spec EngineSpec) (EngineHandle, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
 	f.handle = newFakeHandle()
 	f.started = append(f.started, spec)
+	hook := f.startHook
+	f.mu.Unlock()
+	if hook != nil {
+		if err := hook(spec); err != nil {
+			return nil, err
+		}
+	}
 	return f.handle, nil
 }
 func (f *fakeBackend) InstallPolicy(_ context.Context, spec EngineSpec) error {
@@ -78,6 +112,9 @@ func (f *fakeBackend) InstallPolicy(_ context.Context, spec EngineSpec) error {
 	f.installCalls++
 	if spec.SourceIP == f.failSource {
 		return errors.New("synthetic policy failure")
+	}
+	if f.failNodeID != "" && spec.NodeID == f.failNodeID {
+		return errors.New("synthetic node policy failure")
 	}
 	return nil
 }
@@ -99,10 +136,25 @@ func (f *fakeBackend) VerifyPolicy(context.Context, EngineSpec) error {
 	}
 	return nil
 }
+func (f *fakeBackend) DiagnosePolicy(context.Context, EngineSpec) []DiagnosticCheck {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.diagnose != nil {
+		return append([]DiagnosticCheck(nil), f.diagnose...)
+	}
+	return []DiagnosticCheck{
+		{ID: "tun", Status: DiagnosticOK},
+		{ID: "policyRule", Status: DiagnosticOK},
+		{ID: "policyRoute", Status: DiagnosticOK},
+		{ID: "nftables", Status: DiagnosticOK},
+		{ID: "firewall4", Status: DiagnosticOK},
+	}
+}
 func (f *fakeBackend) StopEngine(_ context.Context, handle EngineHandle) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stopped++
+	f.stopProtected = f.protected != ""
 	if ph, ok := handle.(*fakeHandle); ok {
 		ph.finish(nil)
 	}
@@ -112,6 +164,11 @@ func (f *fakeBackend) RemovePolicy(context.Context, EngineSpec) error { return n
 func (f *fakeBackend) RemoveDevice(context.Context, EngineSpec) error { return nil }
 
 func newTestManager(t *testing.T) (*Manager, *fakeBackend) {
+	t.Helper()
+	return newTestManagerWithNodes(t, nil)
+}
+
+func newTestManagerWithNodes(t *testing.T, nodes NodeProvider) (*Manager, *fakeBackend) {
 	t.Helper()
 	dir := t.TempDir()
 	store, err := storage.Open(context.Background(), filepath.Join(dir, storage.FileName))
@@ -142,12 +199,51 @@ func newTestManager(t *testing.T) (*Manager, *fakeBackend) {
 		DB: store.DB(), DataDir: dir,
 		Artifacts:           &fakeArtifacts{path: gzipPath, artifact: artifact},
 		Backend:             backend,
+		Delay:               &fakeDelayBackend{},
+		Nodes:               nodes,
 		PolicyCheckInterval: time.Hour,
 	})
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
 	return manager, backend
+}
+
+type fakeNodeProvider struct {
+	mu    sync.Mutex
+	nodes map[string]subscription.Node
+}
+
+func (f *fakeNodeProvider) GetNode(_ context.Context, id string) (subscription.Node, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	node, ok := f.nodes[id]
+	return node, ok, nil
+}
+
+func testNode(id, name, nodeType, server string, port int) subscription.Node {
+	return subscription.Node{
+		ID: id, Name: name, Type: nodeType, Server: server, Port: port,
+		Config: map[string]any{
+			"name": name, "type": nodeType, "server": server, "port": int64(port),
+			"password": "fixture-password",
+		},
+	}
+}
+
+type fakeDelayBackend struct {
+	spec   DelaySpec
+	delay  int
+	config string
+	err    error
+}
+
+func (f *fakeDelayBackend) ProbeNode(_ context.Context, spec DelaySpec) (int, error) {
+	f.spec = spec
+	if data, err := os.ReadFile(spec.ConfigPath); err == nil {
+		f.config = string(data)
+	}
+	return f.delay, f.err
 }
 
 func TestManagerLifecycleAndApplyRollback(t *testing.T) {
@@ -273,5 +369,130 @@ func TestManagerPolicyWatcherReconcilesLostRules(t *testing.T) {
 	backend.mu.Unlock()
 	if after != before+1 {
 		t.Errorf("policy repair calls = %d, want %d", after, before+1)
+	}
+}
+
+func TestManagerNodeModeConfigAndRunningSwitchRollback(t *testing.T) {
+	ctx := context.Background()
+	provider := &fakeNodeProvider{nodes: map[string]subscription.Node{
+		"nd_hk": testNode("nd_hk", "HK-1", "trojan", "203.0.113.20", 443),
+		"nd_jp": testNode("nd_jp", "JP-1", "trojan", "203.0.113.21", 443),
+	}}
+	manager, backend := newTestManagerWithNodes(t, provider)
+	for id, node := range provider.nodes {
+		if _, err := manager.db.ExecContext(ctx, `INSERT INTO nodes
+			(id, fingerprint, name, type, server, port, config_json, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, '{}', '2026-12-18T00:00:00Z', '2026-12-18T00:00:00Z')`,
+			id, "fp-"+id, node.Name, node.Type, node.Server, node.Port); err != nil {
+			t.Fatalf("insert fake node %s: %v", id, err)
+		}
+	}
+	if _, err := manager.PrepareCore(ctx, "v1.19.35"); err != nil {
+		t.Fatalf("PrepareCore: %v", err)
+	}
+	item, err := manager.Create(ctx, CreateRequest{
+		Name: "lan-a", SourceIP: "192.168.1.50", ExitMode: ExitModeNode, NodeID: "nd_hk",
+	})
+	if err != nil {
+		t.Fatalf("Create node-mode interface: %v", err)
+	}
+	if item.NodeName != "HK-1" || item.Socks5Host != "" || item.HasCredentials {
+		t.Errorf("node-mode interface = %+v", item)
+	}
+	if _, err := manager.Start(ctx, item.ID); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if len(backend.started) != 1 {
+		t.Fatalf("engine starts = %d, want 1", len(backend.started))
+	}
+	spec := backend.started[0]
+	if spec.ExitMode != ExitModeNode || spec.NodeID != "nd_hk" || spec.NodeConfig["type"] != "trojan" {
+		t.Errorf("node engine spec = %+v", spec)
+	}
+	configBytes, err := os.ReadFile(spec.ConfigPath)
+	if err != nil {
+		t.Fatalf("read engine config: %v", err)
+	}
+	configText := string(configBytes)
+	for _, want := range []string{"type: trojan", "name: tf-proxy-", "server: 203.0.113.20", "auto-route: false"} {
+		if !strings.Contains(configText, want) {
+			t.Errorf("engine config is missing %q:\n%s", want, configText)
+		}
+	}
+
+	// Switching nodes while running must restore the previous node when the
+	// candidate configuration fails its health/policy check.
+	backend.mu.Lock()
+	backend.failNodeID = "nd_jp"
+	backend.mu.Unlock()
+	_, err = manager.Update(ctx, item.ID, UpdateRequest{
+		Name: "lan-a", SourceIP: "192.168.1.50", ExitMode: ExitModeNode, NodeID: "nd_jp",
+	})
+	if err == nil {
+		t.Fatal("Update to failing node returned nil")
+	}
+	current, ok, err := manager.Get(ctx, item.ID)
+	if err != nil || !ok {
+		t.Fatalf("Get after rollback: ok=%v err=%v", ok, err)
+	}
+	if current.State != StateRunning || current.NodeID != "nd_hk" || current.NodeName != "HK-1" {
+		t.Errorf("interface after node rollback = %+v", current)
+	}
+	if len(backend.started) != 3 {
+		t.Errorf("engine starts after node apply/rollback = %d, want 3", len(backend.started))
+	}
+}
+
+func TestNodeDelayConfigUsesOnlyLoopbackController(t *testing.T) {
+	node := testNode("nd_hk", "HK-1", "trojan", "203.0.113.20", 443)
+	spec := DelaySpec{
+		RuntimeDir: t.TempDir(), ConfigPath: filepath.Join(t.TempDir(), "config.yaml"),
+		LogPath: "probe.log", ControlPort: 19090, Secret: "fixture-secret",
+		ProxyName: "tf-probe-proxy", ProxyGroup: "TF-Probe",
+	}
+	if err := writeDelayConfig(spec, node); err != nil {
+		t.Fatalf("writeDelayConfig: %v", err)
+	}
+	configBytes, err := os.ReadFile(spec.ConfigPath)
+	if err != nil {
+		t.Fatalf("read delay config: %v", err)
+	}
+	configText := string(configBytes)
+	for _, want := range []string{
+		"external-controller: 127.0.0.1:19090", "secret: fixture-secret",
+		"type: trojan", "name: tf-probe-proxy", "mixed-port: 0", "port: 0", "tproxy-port: 0",
+	} {
+		if !strings.Contains(configText, want) {
+			t.Errorf("delay config is missing %q:\n%s", want, configText)
+		}
+	}
+	if strings.Contains(configText, "listeners:") || strings.Contains(configText, "auto-route") {
+		t.Errorf("delay config unexpectedly configures a TUN listener:\n%s", configText)
+	}
+}
+
+func TestManagerNodeDelayPreparesCoreAndCallsProbe(t *testing.T) {
+	ctx := context.Background()
+	provider := &fakeNodeProvider{nodes: map[string]subscription.Node{
+		"nd_hk": testNode("nd_hk", "HK-1", "trojan", "203.0.113.20", 443),
+	}}
+	manager, _ := newTestManagerWithNodes(t, provider)
+	probe := &fakeDelayBackend{delay: 123}
+	manager.delay = probe
+	if _, err := manager.PrepareCore(ctx, "v1.19.35"); err != nil {
+		t.Fatalf("PrepareCore: %v", err)
+	}
+	delay, err := manager.TestNodeDelay(ctx, provider.nodes["nd_hk"])
+	if err != nil {
+		t.Fatalf("TestNodeDelay: %v", err)
+	}
+	if delay != 123 {
+		t.Errorf("delay = %d, want 123", delay)
+	}
+	if probe.spec.ProxyName == "" || probe.spec.ControlPort == 0 || probe.spec.Secret == "" {
+		t.Errorf("probe spec = %+v", probe.spec)
+	}
+	if !strings.Contains(probe.config, "type: trojan") {
+		t.Errorf("probe config was not written: %q", probe.config)
 	}
 }

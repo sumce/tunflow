@@ -77,6 +77,15 @@ func TestOpenCreatesDatabaseAndAppliesMigrations(t *testing.T) {
 			t.Errorf("expected table %q to exist: %v", table, err)
 		}
 	}
+	for _, table := range []string{"interfaces", "subscriptions", "nodes", "node_sources", "node_guards"} {
+		var name string
+		err := store.DB().QueryRowContext(ctx,
+			`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, table,
+		).Scan(&name)
+		if err != nil {
+			t.Errorf("expected table %q to exist: %v", table, err)
+		}
+	}
 
 	var recordedName, appliedAt string
 	if err := store.DB().QueryRowContext(ctx,
@@ -108,6 +117,33 @@ func TestOpenCreatesDatabaseAndAppliesMigrations(t *testing.T) {
 		t.Errorf("migration 2 applied_at %q is not RFC3339: %v", coreAppliedAt, err)
 	} else if _, offset := parsedCore.Zone(); offset != 0 {
 		t.Errorf("migration 2 applied_at %q is not UTC", coreAppliedAt)
+	}
+}
+
+func TestGuardedNodeCannotBeDeleted(t *testing.T) {
+	ctx := testContext(t)
+	store, _ := openTestStore(t)
+	if _, err := store.DB().ExecContext(ctx, `INSERT INTO nodes
+		(id, fingerprint, name, type, server, port, config_json, created_at, updated_at)
+		VALUES ('nd_guard', 'fp-guard', 'Guarded', 'trojan', '203.0.113.9', 443, '{}',
+		'2026-12-18T00:00:00Z', '2026-12-18T00:00:00Z')`); err != nil {
+		t.Fatalf("insert node: %v", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `INSERT INTO node_guards
+		(node_id, owner_interface_id, created_at)
+		VALUES ('nd_guard', 'if_test', '2026-12-18T00:00:00Z')`); err != nil {
+		t.Fatalf("insert guard: %v", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `DELETE FROM nodes WHERE id = 'nd_guard'`); err == nil {
+		t.Fatal("deleted a node protected by an interface operation guard")
+	} else if !strings.Contains(err.Error(), "protected") {
+		t.Fatalf("delete error = %v, want protection message", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `DELETE FROM node_guards WHERE node_id = 'nd_guard'`); err != nil {
+		t.Fatalf("delete guard: %v", err)
+	}
+	if _, err := store.DB().ExecContext(ctx, `DELETE FROM nodes WHERE id = 'nd_guard'`); err != nil {
+		t.Fatalf("delete node after releasing guard: %v", err)
 	}
 }
 
@@ -257,6 +293,76 @@ func TestOpenRejectsNewerSchemaVersion(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "newer") {
 		t.Errorf("Open() error = %q, want it to mention a newer schema", err)
+	}
+}
+
+func TestMigrationAddsExitModeWithoutChangingExistingInterface(t *testing.T) {
+	ctx := testContext(t)
+	dbPath := filepath.Join(t.TempDir(), FileName)
+	raw, err := sql.Open(driverName, dbPath)
+	if err != nil {
+		t.Fatalf("open raw database: %v", err)
+	}
+	statements := []string{
+		`CREATE TABLE schema_migrations (
+			version INTEGER PRIMARY KEY,
+			name TEXT NOT NULL,
+			applied_at TEXT NOT NULL
+		)`,
+		`CREATE TABLE interfaces (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL UNIQUE,
+			source_ip TEXT NOT NULL,
+			socks5_host TEXT NOT NULL,
+			socks5_port INTEGER NOT NULL,
+			socks5_username TEXT NOT NULL,
+			socks5_password TEXT NOT NULL,
+			state TEXT NOT NULL,
+			last_error TEXT NOT NULL,
+			core_version TEXT NOT NULL,
+			device TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		)`,
+		`INSERT INTO schema_migrations (version, name, applied_at) VALUES
+			(1, 'initial schema', '2026-12-17T00:00:00Z'),
+			(2, 'core download tasks and artifacts', '2026-12-17T00:00:00Z'),
+			(3, 'interfaces', '2026-12-17T00:00:00Z')`,
+		`INSERT INTO interfaces
+			(id, name, source_ip, socks5_host, socks5_port, socks5_username, socks5_password,
+			 state, last_error, core_version, device, created_at, updated_at)
+			VALUES ('if_old', 'lan-a', '192.168.1.50', '203.0.113.10', 1080, '', '',
+			 'stopped', '', 'v1.19.35', 'tf01234567', '2026-12-17T00:00:00Z', '2026-12-17T00:00:00Z')`,
+	}
+	for _, statement := range statements {
+		if _, err := raw.ExecContext(ctx, statement); err != nil {
+			_ = raw.Close()
+			t.Fatalf("prepare old schema: %v", err)
+		}
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close raw database: %v", err)
+	}
+
+	store, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open upgraded database: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	var exitMode, nodeID string
+	if err := store.DB().QueryRowContext(ctx,
+		`SELECT exit_mode, node_id FROM interfaces WHERE id = 'if_old'`).Scan(&exitMode, &nodeID); err != nil {
+		t.Fatalf("read upgraded interface: %v", err)
+	}
+	if exitMode != "socks5" || nodeID != "" {
+		t.Errorf("upgraded interface exit = (%q, %q), want (socks5, empty)", exitMode, nodeID)
+	}
+	for _, table := range []string{"subscriptions", "nodes", "node_sources"} {
+		var name string
+		if err := store.DB().QueryRowContext(ctx,
+			`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&name); err != nil {
+			t.Errorf("expected table %q after upgrade: %v", table, err)
+		}
 	}
 }
 

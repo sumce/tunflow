@@ -5,6 +5,9 @@ package iface
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -84,6 +87,66 @@ func testSpec() EngineSpec {
 		InterfaceID: "if_0123456789abcdef", Name: "lan-a", Device: "tf01234567",
 		SourceIP: "192.168.1.50", Socks5Host: "203.0.113.10", Socks5Port: 1080,
 		Table: mvpTable, Mark: mvpMark, Mask: mvpMark, RulePref: mvpRulePref,
+	}
+}
+
+func TestTransitionGuardScopeAndOwnership(t *testing.T) {
+	spec := testSpec()
+	spec.RuntimeDir = t.TempDir()
+	spec.ExcludeCIDRs = []string{"192.168.0.0/16", "203.0.113.10/32"}
+	backend := linuxBackend{}
+	ctx := context.Background()
+	original := runNetCommand
+	t.Cleanup(func() { runNetCommand = original })
+	var batch string
+	runNetCommand = func(_ context.Context, name string, args ...string) (string, error) {
+		if name != "nft" || len(args) != 2 || args[0] != "-f" || batch != "" {
+			t.Fatal("guard must be installed in a single batch")
+		}
+		content, err := os.ReadFile(args[1])
+		batch = string(content)
+		return "", err
+	}
+	if err := backend.ProtectTraffic(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"create table inet tunflow_guard", "ip saddr != " + spec.SourceIP + " return",
+		"ip daddr { 192.168.0.0/16, 203.0.113.10/32 } return", "ip protocol != tcp return", "tcp dport 53 return",
+		`drop comment "tunflow-guard:` + spec.InterfaceID + `"`} {
+		if !strings.Contains(batch, want) {
+			t.Fatalf("guard missing %q", want)
+		}
+	}
+	runner := newFakeRunner(map[string]fakeResponse{
+		"nft list tables inet":                {output: "table inet tunflow_guard\n"},
+		"nft list table inet tunflow_guard":   {output: batch},
+		"nft delete table inet tunflow_guard": {},
+	})
+	useFakeRunner(t, runner)
+	if err := backend.ReleaseTraffic(ctx, spec.InterfaceID+"0"); err == nil || runner.hasCall("nft delete") {
+		t.Fatal("guard released for the wrong interface")
+	}
+	if err := backend.ReleaseTraffic(ctx, spec.InterfaceID); err != nil || !runner.hasCall("nft delete table inet tunflow_guard") {
+		t.Fatalf("owner could not release guard: %v", err)
+	}
+}
+
+func TestOnlySwitchPreflightRetriesAnotherTarget(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("url") == delayTargetURL {
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"delay":12}`))
+	}))
+	defer server.Close()
+	spec := DelaySpec{ProxyName: "probe"}
+	if _, err := probeTargets(context.Background(), server.Client(), server.URL, spec); !errors.Is(err, ErrProbeUnavailable) {
+		t.Fatalf("manual measurement accepted a missing delay: %v", err)
+	}
+	spec.Preflight = true
+	if delay, err := probeTargets(context.Background(), server.Client(), server.URL, spec); err != nil || delay != 12 {
+		t.Fatalf("fallback probe = %d, %v", delay, err)
 	}
 }
 

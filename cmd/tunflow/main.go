@@ -26,6 +26,7 @@ import (
 	iface "github.com/sumce/tunflow/internal/interface"
 	"github.com/sumce/tunflow/internal/server"
 	"github.com/sumce/tunflow/internal/storage"
+	"github.com/sumce/tunflow/internal/subscription"
 	"github.com/sumce/tunflow/web"
 )
 
@@ -154,11 +155,16 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 		}
 	}()
 
+	subscriptionManager, err := subscription.NewManager(subscription.Options{DB: store.DB()})
+	if err != nil {
+		return err
+	}
 	interfaceManager, err := iface.NewManager(iface.Options{
 		DB:         store.DB(),
 		DataDir:    *dataDir,
 		RuntimeDir: strings.TrimSpace(*runtimeDir),
 		Artifacts:  coreStore,
+		Nodes:      subscriptionManager,
 	})
 	if err != nil {
 		return err
@@ -166,6 +172,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 	if err := interfaceManager.Restore(ctx); err != nil {
 		return fmt.Errorf("restore interfaces: %w", err)
 	}
+	subscriptionManager.SetDelayTester(interfaceManager)
 	defer func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
@@ -183,6 +190,8 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 		Releases:      resolver,
 		Downloads:     downloads,
 		Interfaces:    interfaceManager,
+		Subscriptions: subscriptionManager,
+		Nodes:         subscriptionManager,
 	})
 	if err != nil {
 		return err

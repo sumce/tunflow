@@ -1,7 +1,7 @@
 # TunFlow 测试指南与集成测试计划
 
-> 状态：开发基线 v0.1；M1.1-B（内核下载/校验/工件）已集成，离线自动化测试与宿主 Windows 真实下载联调通过（2026-12-17）；问题 1（`List` 瞬时快照）已修复并有回归测试；PR #3 审查的三项 P1（数据目录互斥、取消终态写入失败、清理归属范围）已修复并有回归测试，详见 [PR #3 审查整改记录](M1.1-B-PR3-review-fixes.md)；CI 已配置集成测试与 race 集成测试并已在本 PR 的 Actions 通过。OpenWrt 未执行，本地 `-race` 未执行
-> 更新日期：2026-12-17
+> 状态：0.1.0-alpha.2；M1.1-B（内核下载/校验/工件）已集成，离线自动化测试与宿主 Windows 真实下载联调通过（2026-12-17）；接口运行中切换的节点保护/独立回滚、接口诊断与重启、内核运行状态和节点延迟错误分类已补充自动化回归。OpenWrt 真实设备上的完整出网验收仍未完成，本地 `-race` 未执行（依赖 CI）。
+> 更新日期：2026-12-18
 
 本目录用于存放**跨包/端到端集成测试**与测试计划。开发基线阶段已经落地的自动化测试位于各 Go 包内（`*_test.go`），本文件说明现有覆盖范围、运行方式、测试约定，以及后续集成测试的规划。
 
@@ -15,9 +15,11 @@
 | `internal/api` | `GET /api/v1/health` 的精确字段集合、默认/自定义版本、UTC RFC3339 时间；`GET /api/v1/system/info` 的运行时字段与 WebUI 信息；未匹配 `/api/*` 的 JSON 404；错误方法的 JSON 405 与 `Allow` 头；`IsAPIPath` 边界；core downloads/artifacts 端点契约、严格 JSON（未知/重复字段、尾随、超大）、写保护（回环 Host/RemoteAddr、同源/本机 Vite 源、JSON Content-Type、无通配 CORS）、错误映射 |
 | `internal/webui` | 嵌入资源与磁盘目录两种来源；`index.html` 直出与 SPA fallback；带扩展名的缺失资源返回 404 而不回退；`/api` 路径不被吞掉；无 WebUI 时的安装提示页；磁盘优先于嵌入资源；目录/文件校验；`/` 路径穿越防护；MIME 类型、Range、HEAD |
 | `internal/server` | API + WebUI 组合路由；`/api` 不被 SPA fallback 吞掉（含编码斜杠、点段等无法被 chi 直接匹配的原始路径仍返回 JSON 404）；磁盘 WebUI 与无 WebUI 模式；请求日志（JSON、request id、状态码）；请求中间件；WebUI 配置错误向启动方传播；core 下载/取消通过 server 组合的流程 |
-| `internal/storage` | 数据目录自动创建与 `tunflow.db` 生成；迁移执行、重复迁移幂等；`schema_migrations` 记录与 UTC 时间；`settings` 读写与跨重开持久化；拒绝更新版本的数据库；空路径/目录路径等非法输入；关闭后操作报错；v1→v2 迁移与数据保留；core 任务/工件 CRUD 与历史上限、`MarkInterruptedTasks`；暂存/原子提交/不覆盖有效工件/孤儿清理/恢复（严格归属规则）；空间检查与 ENOSPC 注入；路径与符号链接防护；并发访问；工件保留上限（16）；跨进程数据目录锁 |
+| `internal/storage` | 数据目录自动创建与 `tunflow.db` 生成；迁移执行、重复迁移幂等；`schema_migrations` 记录与 UTC 时间；`settings` 读写与跨重开持久化；拒绝更新版本的数据库；空路径/目录路径等非法输入；关闭后操作报错；v1→v2、v3→v5 等追加迁移与数据保留；`node_guards` 及删除保护触发器；core 任务/工件 CRUD 与历史上限、`MarkInterruptedTasks`；暂存/原子提交/不覆盖有效工件/孤儿清理/恢复（严格归属规则）；空间检查与 ENOSPC 注入；路径与符号链接防护；并发访问；工件保留上限（16）；跨进程数据目录锁 |
+| `internal/interface` | 单接口生命周期、TUN/策略所有权与冲突、策略增量修复、节点/SOCKS5 出口、运行中切换的节点 guard、请求取消后的独立回滚、候选数据库写入失败恢复、回滚失败分类、重启、分层诊断、内核运行状态与节点延迟错误分类 |
+| `internal/subscription` | HTTPS/本地 YAML 解析、仅顶层 `proxies`、失败保留旧节点、跨订阅去重与来源、手动节点、延迟结果、节点守卫下的删除/刷新保留 |
 | `cmd/tunflow` | `-listen` / `-web-dir` / `-data-dir` 与环境变量默认值及命令行覆盖优先级；健康接口与默认版本号；磁盘 WebUI 与 SPA fallback；API 404；SQLite 落盘；JSON 结构化日志；取消 context 后的优雅关闭；非法参数与 `-h`；`envOrDefault` 行为；数据目录互斥与启动失败释放；真实下载过程中重复启动被拒绝且原下载成功/摘要正确；强制终止后新实例接管、恢复中断任务并重试成功；下载管理器启动恢复与关闭接线。测试同时兼容默认构建与 `-tags embedweb` 构建 |
-| `web` | `npm.cmd test`（`web/tests`，41 项）：版本查询、下载/工件 API 客户端的严格校验与错误分类、下载任务轮询控制器（仅活动任务轮询、页面隐藏暂停、无重叠请求、旧响应不覆盖新状态、取消等待终态、取消失败/非终态列表重新同步、终态停止轮询、重试、409 刷新） |
+| `web` | `npm.cmd test`（`web/tests`，62 项）：版本查询、下载/工件、接口/订阅/节点 API 客户端严格校验与错误分类、接口诊断/重启/运行时状态、下载任务轮询控制器 |
 | `tests/integration` | 10 个顶层集成测试（含 47 个子测试）：真实 resolver + HTTPDownloader + CoreStore + DownloadManager + api/server 的完整下载链路、重启恢复、复用的忙/取消/失败重试、取消与提交边界竞态、真实 SQLite 写竞争下取消恢复、清理归属范围、v1 数据库升级、HTTP 写保护与契约；详见 [tests/integration/README.md](integration/README.md) |
 
 验证命令（在仓库根目录执行，使用项目指定的 Go 工具链）：

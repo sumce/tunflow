@@ -23,6 +23,9 @@ func (unsupportedBackend) VerifyCore(context.Context, string, string) error { re
 
 func (unsupportedBackend) CheckConflicts(context.Context, EngineSpec) error { return nil }
 
+func (unsupportedBackend) ProtectTraffic(context.Context, EngineSpec) error { return unsupported() }
+func (unsupportedBackend) ReleaseTraffic(context.Context, string) error     { return nil }
+
 func (unsupportedBackend) StartEngine(context.Context, EngineSpec) (EngineHandle, error) {
 	return nil, unsupported()
 }
@@ -32,6 +35,16 @@ func (unsupportedBackend) InstallPolicy(context.Context, EngineSpec) error { ret
 func (unsupportedBackend) RepairPolicy(context.Context, EngineSpec) error { return unsupported() }
 
 func (unsupportedBackend) VerifyPolicy(context.Context, EngineSpec) error { return unsupported() }
+
+func (unsupportedBackend) DiagnosePolicy(context.Context, EngineSpec) []DiagnosticCheck {
+	return []DiagnosticCheck{
+		{ID: "tun", Status: DiagnosticSkipped, Message: "TUN diagnostics require Linux"},
+		{ID: "policyRule", Status: DiagnosticSkipped, Message: "policy routing diagnostics require Linux"},
+		{ID: "policyRoute", Status: DiagnosticSkipped, Message: "policy routing diagnostics require Linux"},
+		{ID: "nftables", Status: DiagnosticSkipped, Message: "nftables diagnostics require Linux"},
+		{ID: "firewall4", Status: DiagnosticSkipped, Message: "firewall4 diagnostics require Linux"},
+	}
+}
 
 func (unsupportedBackend) StopEngine(context.Context, EngineHandle) error { return nil }
 

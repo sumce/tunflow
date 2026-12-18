@@ -4,9 +4,10 @@
 
 1. [README](README.md)
 2. [架构设计](docs/architecture.md) 与 [领域模型](docs/domain-model.md)
-3. [ADR-0001 Runtime Engine](docs/adr/0001-runtime-engine.md)、[ADR-0002 技术栈与交付](docs/adr/0002-stack-and-delivery.md)、[ADR-0003 内核更新](docs/adr/0003-core-updates.md)
+3. [ADR-0001 Runtime Engine](docs/adr/0001-runtime-engine.md)、[ADR-0002 技术栈与交付](docs/adr/0002-stack-and-delivery.md)、[ADR-0003 内核更新](docs/adr/0003-core-updates.md)、[ADR-0004 接口切换事务](docs/adr/0004-interface-switch-transactions.md)
 4. [Spike 001：单实例多 TUN 验证](docs/spikes/001-tun-runtime.md)
-5. 与改动相关的模块文档（如 [前端说明](web/README.md)、[OpenWrt 打包说明](openwrt/README.md)）
+5. [画布编排](docs/canvas.md)、[ADR-0005 画布与 OpenWrt 分工](docs/adr/0005-canvas-and-openwrt.md) 和 [界面设计规范](DESIGN.md)
+6. 与改动相关的模块文档（如 [前端说明](web/README.md)、[OpenWrt 打包说明](openwrt/README.md)）
 
 文档中的“已验证/未验证”“规划中/已实现”是重要的协作契约，不要为了让文档看起来完整而改动这些结论，除非有新的可复现验证记录。
 
@@ -14,22 +15,25 @@
 
 - 仓库：<https://github.com/sumce/tunflow>
 - Go 模块：`github.com/sumce/tunflow`
-- 阶段：**M0 开发基线（已完成）；M1.1-A（发布解析与 `/cores` 版本查询）与 M1.1-B（下载、压缩包校验、任务/工件与 `/cores` 下载交互）已实现**。Go Controller 骨架、SQLite 初始化与 core 表迁移、WebUI、单二进制嵌入、CI 工作流和 OpenWrt 打包骨架已就绪；本地与宿主 Windows 真实下载验证已完成，详见 [Spike 003](docs/spikes/003-core-download-smoke.md)。
-- GitHub Actions 的 WebUI/Go/embedded-binary 三个 job 已在 M0 `main` 上通过（[run 50045193953](https://github.com/sumce/tunflow/actions/runs/50045193953)）；M1.1-B 的 CI（含 `npm test`、integration 与 `go test -race`）已在 PR #3 中通过；后续变更以最新 Actions 结果为准。OpenWrt SDK 打包和设备上的 procd 安装仍待验证，不能提前声称通过。
-- 当前 API 包括 `GET /api/v1/health`、`GET /api/v1/system/info`、`GET /api/v1/core/releases/resolve`、`/api/v1/core/downloads`（创建/列表/单任务/取消）、`GET /api/v1/core/artifacts`。没有认证；写端点只接受本机回环且同源（或本机 Vite 开发源）的 JSON 请求；Controller 默认只监听 `127.0.0.1:8080`。
-- 当前没有任何 TUN、策略路由、nftables 或 Mihomo 进程管理实现；内核只做到发布元数据解析、压缩包下载与 SHA-256/gzip 校验，**不执行下载的文件**，安装/激活/切换/回滚/自动更新与 Engine 生命周期仍未实现。
-- 下一阶段是 **M1 其余部分**：单接口配置到流量、内核安装/激活/回滚、Engine 协调、策略路由与配置事务。详见 [路线图](docs/roadmap.md)。
+- 阶段：**0.1.0-alpha.2**。M0、M1.1-A/B、单接口 TUN/SOCKS5 运行时（M1 MVP）与订阅/节点管理已实现；多接口、代理组、链式代理、复杂调度、认证与完整内核更新策略仍未实现。
+- 订阅/节点：支持多个 HTTPS URL 或本地 YAML 订阅、手动刷新、失败保留上次有效节点、跨订阅自动去重并保留来源；提供手动节点、搜索/筛选、单节点真实 Mihomo 延迟检测；订阅原始 URL、凭据和节点协议配置不会通过 API/日志返回。
+- 虚拟接口支持 `socks5` 与 `node` 两种出口模式；运行中切换会先验证候选引擎和策略，再提交数据库，并用 `node_guards` 保护新旧节点不被并发订阅刷新删除。切换与回滚运行在独立于 HTTP 请求的 context 中；回滚失败会明确返回 `rollback_failed`。TUN、策略路由与 fw4 边界保持不变，仍只处理一个 IPv4 TCP 来源。
+- 接口诊断将内核进程、TUN、策略路由规则/表、nftables、firewall4、出口连通性和经出口的 HTTP 请求分开呈现；服务端检查通过不等于指定设备已完成真实验收。
+- OpenWrt 0.1.0-alpha.1 APK 已由负责人完成实际安装验收；alpha.2 包由 CI 从当前 checkout 的前后端源码构建，安装/升级/卸载回归仍以负责人设备验证为准。不要提前声称 alpha.2 已在真机通过。
+- 当前 API 包括 health/system info、core releases/downloads/artifacts/runtime（含真实运行状态）、interfaces 生命周期/`restart`/`diagnostics`、`/api/v1/subscriptions` 与 `/api/v1/nodes`（含 `/nodes/{id}/delay`）。没有认证；写端点只接受本机回环且同源（或本机 Vite 开发源）的 JSON 请求；Controller 默认只监听 `127.0.0.1:8080`。
+- **当前优先级为可执行的画布编排。** alpha.2 的 `/topology` 是静态示意。下一次交付先做一个原生逻辑接口内多条规则到多个真实出口，随后验证多接口独立运行。范围和验收见[路线图](docs/roadmap.md)与[画布编排](docs/canvas.md)。
 
 ## 不可违背的约束
 
-- 管理单位是逻辑虚拟接口，不是全局代理配置。
+- 用户在画布上编辑每个虚拟接口的有序规则和唯一默认目标。表单与画布共用领域模型，连线直接编辑引用。保存草稿和调整布局不能改变运行策略。
 - TUN Only，默认内核 Mihomo；不依赖 OpenClash。
 - 路由器运行时不依赖 Node.js、Docker 或外部数据库；前端只在开发和构建时使用 Node.js。
 - Mihomo 内核由 TunFlow 内部下载、校验、安装、开关和回滚，不依赖 OpenWrt 软件源的 `mihomo` 包；TunFlow 自身的升级仍走 OpenWrt 包管理。
 - 默认 Shared Engine（一个 Mihomo 进程承载多个具名 TUN Listener）；需要接口级独立 DNS、强隔离或不兼容配置时使用 Dedicated Engine。
 - 单 Mihomo 实例的 DNS 是全局的；不得在 UI、API 或文档中暗示 Shared Engine 支持接口级独立 DNS。
-- 所有由 TunFlow 管理的 TUN Listener 使用 `auto-route: false`。TunFlow 是策略路由、路由表、规则优先级和防火墙的唯一所有者。
-- TUN 设备被重建后外部策略路由会消失；每次重载/重启后必须重新安装并验证路由，不得只看 Mihomo 的 listening 日志。
+- 所有 TUN Listener 使用 `auto-route: false`。原生模式向 OpenWrt 提供稳定的 netifd 逻辑接口，用户在 OpenWrt 上选择引流。新接口无需测试设备，不改系统默认路由、DHCP 或外部防火墙策略。
+- alpha.2 的旧单来源接口保留原范围和切换保护。显式迁移前保持兼容。策略应用按接口保护所有相关节点，错误不得静默改走直连。
+- 重载后检查 TUN 和逻辑接口状态，恢复并验证自有资源，通知 OpenWrt 处理外部依赖。区分引擎运行、接口就绪、外部引流和客户端实际出口。
 - 配置变更以 Revision 为单位：校验 → 应用 → 健康检查 → 失败回滚。
 - 敏感信息（测试机地址、账号、密码、SSH 密钥、订阅 URL、节点凭据、Token）绝不提交到仓库、日志、测试夹具、截图或 Issue/PR。测试示例使用 `example.invalid`、RFC 5737 地址等占位值。
 - 外部命令直接传参，禁止通过 shell 字符串拼接；路径必须校验，日志与 API 响应必须脱敏。
@@ -42,7 +46,7 @@
 - 可通过完整配置热重载增删 Listener，无需重启进程；未变化的 Listener 设备保留，测试中的在途连接未中断。
 - Mihomo REST API 没有单 Listener 启停端点，重载是全局的。
 - 单实例 DNS 是全局的；多实例可以实现接口级独立 DNS，但固定内存开销更大。
-- 更改过的 TUN Listener 会被重建，其外部策略路由消失，必须由 TunFlow 重新安装。
+- 实验中更改过的 TUN Listener 会被重建，其外部策略路由消失。恢复责任按 [ADR-0005](docs/adr/0005-canvas-and-openwrt.md) 区分自有和外部配置。
 
 重新验证这些结论或提出相反设计时，应在 `docs/spikes/` 新增可复现证据，并更新 ADR；不要只改实现和文档结论。
 
@@ -50,20 +54,20 @@
 
 ```text
 cmd/tunflow/              Controller 入口（参数/env、SQLite、HTTP、优雅关闭）
-internal/api/             版本化 REST 路由（health、system info、core releases/downloads/artifacts）
+internal/api/             版本化 REST 路由（system、core、interfaces、subscriptions、nodes）
 internal/server/          API + WebUI 组装、中间件、请求日志、恢复
 internal/webui/           静态资源、SPA fallback、404 与安全规则
 internal/storage/         SQLite 打开、迁移、settings、core 下载任务/工件与文件暂存/恢复
 internal/core/            Mihomo 发布解析、下载/校验、下载任务管理（安装/激活/回滚规划中）
-internal/interface/       [规划] 虚拟接口（package iface）
+internal/interface/       单接口 TUN/SOCKS5 或节点出口、策略路由、节点保护、切换回滚、诊断与节点延迟探针（package iface）
 internal/network/         [规划] TUN、策略路由、nftables/fw4
-internal/orchestration/   [规划] Engine 调度、配置事务
-internal/routing/         [规划] 路由与规则
-internal/subscription/    [规划] 订阅与节点
+internal/orchestration/   [规划] 画布策略编排、Engine 调度和配置事务
+internal/routing/         [规划] 接口内规则校验与编译
+internal/subscription/    订阅解析/刷新、节点去重、来源与手动节点存储
 internal/monitor/         [规划] 监控与诊断
 web/                      React + TypeScript + Vite WebUI；embed*.go 负责嵌入
 api/openapi.yaml          OpenAPI 契约；新增或修改 API 必须同步
-openwrt/                  打包草稿（未在 SDK 验证）；不要声称可直接构建
+openwrt/                  OpenWrt x86_64 APK 包定义、procd/UCI 与卸载清理
 docs/                     架构、ADR、验证报告、开发、路线图、领域模型
 tests/                    集成测试计划、验收清单与离线集成测试；单测在各包内
 ```
@@ -76,7 +80,7 @@ gofmt -l cmd internal tests web
 go vet ./...
 go test ./...
 # 竞态检测（需要 CGO 工具链，在 Linux/CI/WSL 运行）
-go test -race ./internal/core ./internal/storage ./internal/api ./internal/server
+go test -race ./internal/core ./internal/storage ./internal/api ./internal/server ./internal/subscription ./internal/interface
 CGO_ENABLED=0 go build ./cmd/tunflow
 
 # WebUI
@@ -86,9 +90,9 @@ npm test
 npm run lint
 npm run typecheck
 npm run build
+cd ..
 
 # 嵌入 WebUI 的单二进制（需先构建 web/dist）
-cd web && npm run build && cd ..
 go build -tags embedweb -o bin/tunflow ./cmd/tunflow
 
 # 交叉编译（OpenWrt 目标）

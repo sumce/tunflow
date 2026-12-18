@@ -99,8 +99,8 @@ func TestHealthDefaultVersion(t *testing.T) {
 	if got.Version != DefaultVersion {
 		t.Errorf("version = %q, want default %q", got.Version, DefaultVersion)
 	}
-	if DefaultVersion != "0.1.0-dev" {
-		t.Errorf("DefaultVersion = %q, want 0.1.0-dev", DefaultVersion)
+	if DefaultVersion != "0.0.1-dev" {
+		t.Errorf("DefaultVersion = %q, want 0.0.1-dev", DefaultVersion)
 	}
 	parsed, err := time.Parse(time.RFC3339, got.Time)
 	if err != nil {

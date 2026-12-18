@@ -1,16 +1,16 @@
 # 在 OpenWrt 上试用单设备代理
 
-> **0.1.0-alpha.2 体验包 · OpenWrt 25.12.x x86_64**
+> **v0.0.1 公开体验版 · OpenWrt 25.12.6 x86_64 / aarch64_generic**
 >
 > 只让一台指定测试设备经过 OpenWrt，其他设备保持原网络路径。
 
-**本页只适用于 alpha.2 的单来源试用模式。** 「测试设备」填写客户端 IPv4，用来限制本次试用的作用范围。使用原生逻辑接口请在安装后转到[画布编排](canvas.md)，由 OpenWrt 选择入口。旧流程可从「虚拟接口」中选择「添加单来源兼容接口」。
+**本页以单来源兼容模式为例。** 「测试设备」填写客户端 IPv4，用来限制本次试用的作用范围。使用原生逻辑接口请在安装后转到[画布编排](canvas.md)，由 OpenWrt 选择入口。兼容模式可从「虚拟接口」中选择「添加单来源兼容接口」。
 
 以下步骤覆盖安装、导入节点、启动与验证、切换、恢复和卸载。示例地址需按本地环境替换。
 
 ## 0. 先了解当前范围
 
-本版本的试用范围如下。
+单来源兼容模式的试用范围如下。
 
 - **单个虚拟接口**（不能同时创建多个）。
 - **一个来源 IPv4 地址的 TCP 流量**进入所选出口（订阅/手动节点，或手动 SOCKS5）。
@@ -21,24 +21,26 @@
 
 ## 1. 安装或升级 OpenWrt APK
 
-在 [OpenWrt APK 构建记录](https://github.com/sumce/tunflow/actions/workflows/openwrt-apk.yml) 中选择对应版本的成功构建，下载并解压 `tunflow-openwrt-x86_64-apk`，得到 `.apk` 和 `sha256sums`。以下以 r11 为例。在管理电脑上将 `router.example.invalid` 替换为实际管理地址，上传文件并登录路由器。
+**安装前请先检查版本。** 公开版本从 `0.0.1` 开始编号。如果已安装 `0.1.0_alpha2-r13` 等开发包，切换到此版本属于降级。建议保留原包，先查看[备份与回退说明](operations.md#安装包升级与回退)。
+
+首次安装时，在路由器上运行 `cat /etc/apk/arch`。从 [v0.0.1 下载页](https://github.com/sumce/tunflow/releases/tag/v0.0.1) 下载对应架构的 APK 和 `SHA256SUMS`。以下以 x86_64 为例，ARM64 设备将源文件名中的 `x86_64` 替换为 `aarch64_generic`。在管理电脑上将 `router.example.invalid` 替换为实际管理地址，上传包并登录路由器。
 
 ```sh
-scp tunflow-0.1.0_alpha2-r11.apk root@router.example.invalid:/tmp/
+scp -O tunflow-0.0.1-r1-x86_64.apk root@router.example.invalid:/tmp/tunflow-0.0.1-r1.apk
 ssh root@router.example.invalid
 ```
 
-在路由器上计算包的 SHA-256，与构建产物中 `sha256sums` 的对应行核对。
+在路由器上计算包的 SHA-256，与 `SHA256SUMS` 中对应架构的摘要核对。
 
 ```sh
-sha256sum /tmp/tunflow-0.1.0_alpha2-r11.apk
+sha256sum /tmp/tunflow-0.0.1-r1.apk
 ```
 
 仅在确认构建来源可信且摘要相同后安装。`--allow-untrusted` 允许安装此体验包，摘要检查不能代替来源验证。
 
 ```sh
 apk update
-apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r11.apk
+apk add --allow-untrusted /tmp/tunflow-0.0.1-r1.apk
 ```
 
 软件包从 OpenWrt 软件源解析 `kmod-tun`、`ip-full`、`firewall4` 和 `ca-bundle`。Mihomo 内核由 TunFlow 在 WebUI 中下载和校验。
@@ -61,11 +63,11 @@ logread -e tunflow | tail -n 20
 /etc/init.d/tunflow disable
 ```
 
-### 从旧版升级
+### 安装或升级后核对版本
 
 安装新 APK 后，procd 会依据可执行文件变化重新加载服务。升级涉及控制器重启，期间可能暂时恢复原路，请暂停需要代理的业务。SQLite 数据库会自动执行追加迁移，默认数据目录 `/srv/tunflow` 中的订阅、节点、接口配置和已校验的内核压缩包会保留。不要手工删除 `/srv/tunflow`。
 
-服务恢复后，确认进程和磁盘上程序的 SHA-256 一致。同一个 alpha 版本的不同包修订号在 WebUI 中会显示相同的版本号。如果进程仍指向旧程序，执行 `/etc/init.d/tunflow restart` 后重新检查。
+服务恢复后，确认进程和磁盘上程序的 SHA-256 一致。在「设置」核对版本、包修订号和提交号。如果进程仍指向旧程序，执行 `/etc/init.d/tunflow restart` 后重新检查。
 
 ```sh
 sha256sum /proc/$(pidof tunflow)/exe /usr/bin/tunflow
@@ -73,7 +75,7 @@ curl -u viewer http://127.0.0.1:8080/api/v1/system/info
 curl -u viewer http://127.0.0.1:8080/api/v1/core/runtime
 ```
 
-`system/info.version` 应为 `0.1.0-alpha.2`；`core/runtime` 会返回已准备内核和真实运行状态（`ready`、`version`、`running`、`runningInterfaces`）。
+本次发布的 `system/info` 应返回 `version=0.0.1`、`webUIVersion=0.0.1` 和 `packageRevision=r1`。`core/runtime` 会返回已准备内核和真实运行状态（`ready`、`version`、`running`、`runningInterfaces`）。
 
 ## 2. 打开 WebUI
 

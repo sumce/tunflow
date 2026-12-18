@@ -1,10 +1,9 @@
 # TunFlow 开发指南
 
-> 状态：0.1.0-alpha.2
-> 更新日期：2026-12-18
+> v0.0.1 公开体验版 · 2026-12-19
 > 相关文档：[README](../README.md)、[架构设计](architecture.md)、[路线图](roadmap.md)、[快速开始](getting-started.md)、[接口切换事务 ADR](adr/0004-interface-switch-transactions.md)、[贡献指南](../CONTRIBUTING.md)、[OpenAPI 契约](../api/openapi.yaml)
 
-本文档说明如何在本地开发、构建和测试 TunFlow，以及连接 OpenWrt 测试环境调试时必须遵守的安全注意事项。当前 alpha.2 已包含单接口 TUN/SOCKS5/节点运行时、订阅/节点管理、接口切换保护/诊断、首次使用引导和真实 WebUI 页面；多接口、代理组与完整内核更新策略仍在后续里程碑中，请以实际代码和 CI 为准并同步更新本文档。
+本文档说明如何在本地开发、构建和测试 TunFlow，以及如何连接 OpenWrt 测试环境。当前功能和验证范围见[路线图](roadmap.md)。历史试验记录沿用当时的开发版本号。
 
 接手画布任务先读[画布编排](canvas.md)、[界面设计规范](../DESIGN.md)和 [ADR-0005](adr/0005-canvas-and-openwrt.md)。后文涉及静态示意图和单来源的说明仅适用于 alpha.2 基线。
 
@@ -69,7 +68,7 @@ curl http://127.0.0.1:8080/api/v1/health
 ```
 
 ```json
-{"status":"ok","name":"tunflow","version":"0.1.0-dev","time":"2026-12-17T12:00:00Z"}
+{"status":"ok","name":"tunflow","version":"0.0.1-dev","time":"2026-12-19T12:00:00Z"}
 ```
 
 `time` 为 UTC 的 RFC3339 时间。`GET /api/v1/system/info` 返回 `name`、`version`、`goVersion`、`os`、`arch`、`webUIEmbedded`（WebUI 是否编入二进制）与 `webUISource`（`disk` / `embedded` / `none`，当前 WebUI 的来源）；未知的 `/api/*` 路径返回 JSON 404，已知端点使用不支持的方法返回 JSON 405。完整字段定义见 [api/openapi.yaml](../api/openapi.yaml)。
@@ -140,7 +139,7 @@ go run ./cmd/tunflow
 - 空字符串环境变量视为未设置（例如 `TUNFLOW_WEB_DIR=` 不会覆盖默认值）；`-listen` 与 `-data-dir` 不允许为空；不接受多余的位置参数；`-h`/`--help` 打印用法并以 0 退出。
 - 数据目录只保存本机开发/运行数据（当前为 SQLite 数据库）；不要把它提交到仓库（`/data/` 已忽略）。
 - 使用 `-web-dir` 或内嵌资源时，缺失的带扩展名静态资源返回 404，不会回退到 `index.html`；SPA 路由回退不会吞掉 `/api` 路径。
-- 版本号默认 `0.1.0-dev`，可在构建时通过 ldflags 覆盖，例如 `go build -ldflags "-X main.version=0.1.0" -o bin/tunflow ./cmd/tunflow`；健康检查与系统信息返回的 `version` 即构建时注入的值（`cmd/tunflow/main.go` 中的 `main.version`）。
+- 本地开发默认显示 `0.0.1-dev`。发布构建使用 [OpenWrt Makefile](../openwrt/Makefile) 与 CI 的 ldflags 注入版本、包修订号、WebUI 版本、提交和构建时间。健康检查与系统信息中的 `version` 均为 `0.0.1`，包修订号由 `packageRevision` 单独报告。修改版本时同步更新 WebUI 的包清单、锁文件和 OpenAPI。
 
 健康检查与系统信息示例：
 

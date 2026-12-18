@@ -19,11 +19,11 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=tunflow
-PKG_VERSION:=0.1.0_alpha2
-PKG_RELEASE:=13
-TUNFLOW_VERSION:=0.1.0-alpha.2-r13
-TUNFLOW_WEBUI_VERSION:=0.1.0-alpha.2-r13
-TUNFLOW_PACKAGE_REVISION:=r13
+PKG_VERSION:=0.0.1
+PKG_RELEASE:=1
+TUNFLOW_VERSION:=0.0.1
+TUNFLOW_WEBUI_VERSION:=0.0.1
+TUNFLOW_PACKAGE_REVISION:=r1
 # Recursive variables: these are expanded inside Build/Compile after the
 # package checkout is available. CI can override the timestamp for reproducible
 # builds without changing how an ordinary local package build is labelled.

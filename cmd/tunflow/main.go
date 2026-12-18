@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sumce/tunflow/internal/api"
 	"github.com/sumce/tunflow/internal/core"
 	iface "github.com/sumce/tunflow/internal/interface"
 	"github.com/sumce/tunflow/internal/monitor"
@@ -43,7 +44,7 @@ const (
 // controller, embedded WebUI and package revision on the same version string
 // lets the UI answer whether an upgrade actually took effect.
 var (
-	version         = "0.1.0-dev"
+	version         = api.DefaultVersion
 	webuiVersion    = ""
 	packageRevision = ""
 	commit          = ""

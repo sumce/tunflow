@@ -1,18 +1,31 @@
-# TunFlow OpenWrt 安装包（0.1.0-alpha.2-r13）
+# TunFlow OpenWrt 安装包（v0.0.1，r1）
 
-本目录提供 **OpenWrt 25.12.6 x86_64 和 aarch64_generic** 可安装的 TunFlow 体验版：一个 `tunflow` 二进制（内嵌 WebUI）+ procd 服务 + UCI 配置 + netifd 协议 + LuCI 协议模块 + 卸载清理辅助脚本。Mihomo 内核仍由 TunFlow 在运行时下载、校验和运行，**不是**本软件包的依赖。0.1.0-alpha.2（包 release 13）包含原生 netifd 接口、可执行画布、多订阅管理、节点聚合与筛选、手动节点、真实 Mihomo 节点延迟检测、后台下载测速与历史、真实仪表盘、虚拟接口节点模式、运行中更换出口预检、切换与重启期间的流量保护、独立回滚、接口重启、分层诊断和首次使用引导。
+本目录提供 **OpenWrt 25.12.6 x86_64 和 aarch64_generic** 的体验版包定义。安装包包含内嵌 WebUI 的 `tunflow`、procd 服务、UCI 配置、netifd 协议、LuCI 协议模块和卸载清理脚本。Mihomo 由 TunFlow 在运行时下载、校验和运行。
 
-> 这是 alpha 体验包，不是正式 Release。构建目标为 x86_64 和 aarch64_generic；管理端只监听回环地址，默认启用独立的管理员和只读凭据，必须通过 SSH 端口转发或受控本机环境访问，不能暴露到 LAN/WAN。
+> 首个公开体验版从 `0.0.1` 开始编号。已安装 `0.1.0_alpha2-r13` 等开发包的设备切换到此版本属于降级。建议保留现有测试环境，先在独立环境试用。切换前参阅[备份与回退说明](../docs/operations.md#安装包升级与回退)。
 
 ## 安装
 
-从 PR 的 GitHub Actions Artifact 按 `cat /etc/apk/arch` 的结果下载 `tunflow-openwrt-x86_64-apk` 或 `tunflow-openwrt-aarch64_generic-apk`（压缩包内包含 `.apk` 与 `sha256sums`），在路由器上安装：
+在路由器上运行 `cat /etc/apk/arch`，从 [v0.0.1 下载页](https://github.com/sumce/tunflow/releases/tag/v0.0.1) 下载对应的安装包和 `SHA256SUMS`。其他架构请勿安装。
+
+| 架构 | 下载文件 |
+| --- | --- |
+| `x86_64` | `tunflow-0.0.1-r1-x86_64.apk` |
+| `aarch64_generic` | `tunflow-0.0.1-r1-aarch64_generic.apk` |
+
+以下演示首次安装。把示例主机名换成路由器管理地址，ARM64 设备把文件名中的 `x86_64` 改为 `aarch64_generic`。在管理电脑上传文件，使用包内原名作为目标文件名。
 
 ```sh
-scp tunflow-0.1.0_alpha2-r13.apk root@<router>:/tmp/
-ssh root@<router>
+scp -O tunflow-0.0.1-r1-x86_64.apk root@router.example.invalid:/tmp/tunflow-0.0.1-r1.apk
+ssh root@router.example.invalid
+sha256sum /tmp/tunflow-0.0.1-r1.apk
+```
+
+核对输出与 `SHA256SUMS` 中对应架构的一行。只有确认来源、架构和摘要都正确后，才在路由器上安装本地体验包。
+
+```sh
 apk update
-apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r13.apk
+apk add --allow-untrusted /tmp/tunflow-0.0.1-r1.apk
 ```
 
 包依赖会由软件源解析：`kmod-tun`、`ip-full`、`firewall4`、`ca-bundle`。安装完成后服务默认启用并启动，监听 `127.0.0.1:8080`。若需要手动管理：
@@ -43,7 +56,7 @@ UCI 配置在 `/etc/config/tunflow`：
 在私密的路由器 SSH 终端运行 `cat /srv/tunflow/access.json` 读取随机生成的本机口令。浏览器登录时使用 admin 或 viewer。自定义目录以 data_dir 为准。详见[计划、认证、升级与恢复](../docs/operations.md)。通过 SSH 本地端口转发访问 WebUI。
 
 ```sh
-ssh -N -L 8080:127.0.0.1:8080 root@<router>
+ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 root@router.example.invalid
 ```
 
 然后在本机浏览器打开 <http://127.0.0.1:8080>。概览页会显示真实的第一使用引导：在“内核管理”准备 Mihomo，在“订阅”导入 Clash/Mihomo YAML（HTTPS URL 或本地文件），在“节点”筛选并测试延迟，再在“虚拟接口”填写测试设备 IPv4、选择节点并启动。启动后在接口卡片点击“检测连接”，分别检查内核、TUN、策略路由、nftables、firewall4、出口连通性和代理出网。此旧版单来源模式不接管 UDP、IPv6 或 DNS。新建原生接口可在画布单独开启。完整操作步骤见 [快速开始](../docs/getting-started.md)。
@@ -82,7 +95,7 @@ apk del tunflow
 - 节点延迟检测使用 Mihomo 代理延迟接口，测试目标为 `https://www.gstatic.com/generate_204`，需要路由器能经所选节点访问该地址，并且本机已有已校验的 Mihomo 内核归档。
 - 接口“检测连接”是服务端分层检查；它不能证明指定 LAN 测试设备确实经过了 TUN。实际出网、出口地址变化、TUN 计数和未选中设备隔离必须在真实设备上确认。
 - 管理端保持回环监听，SSH 端口转发是当前推荐访问方式。
-- 本包是 alpha 体验构建。物理设备的在线升级与实际出口仍需验证。
+- 本包是公开体验构建。物理设备的在线升级与实际出口仍需验证。
 
 ### 构建架构
 

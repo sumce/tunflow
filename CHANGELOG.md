@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.0.1](https://github.com/sumce/tunflow/releases/tag/v0.0.1) — 2026-12-19
+
+First public preview for OpenWrt 25.12.6 on `x86_64` and `aarch64_generic`. The Controller and embedded WebUI report `0.0.1`. OpenWrt tracks the package revision separately as `r1`.
+
+- Configure multiple TUN interfaces, ordered rules, proxy groups and multi-hop chains on the canvas. Each interface card now groups its rule outputs and default target. Chain cards show individual hops and insertion points.
+- Manage subscriptions, test individual nodes and inspect interface traffic on the dashboard. Mihomo is downloaded and verified separately by TunFlow.
+- **Version reset.** APK considers `0.0.1-r1` older than the internal `0.1.0_alpha2-r13` builds. Keep existing test installations in place or review the [backup and rollback instructions](docs/operations.md#安装包升级与回退) before switching. This release does not change the database schema.
+- See the [installation guide](openwrt/README.md) and [known limits](docs/operations.md#短连接超时). The earlier development milestones and validation records below retain their original version numbers.
+
 ## 0.1.0-alpha.2-r13 — 2026-12-18
 
 ### Added

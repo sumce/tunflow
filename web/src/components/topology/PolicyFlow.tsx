@@ -409,7 +409,13 @@ export function PolicyFlow({
   const arrange = () => {
     const positions = { ...view.positions, ...autoPositions }
     layout({ ...view, positions, viewport: undefined, bends: {} })
-    requestAnimationFrame(() => void flow?.fitView(fit))
+    requestAnimationFrame(fitVisible)
+  }
+  // Hidden group members still have planned coordinates. Never let them expand
+  // the fit bounds while collapsed, otherwise a small summary graph would be
+  // drawn tiny in the middle of a mostly empty canvas.
+  function fitVisible() {
+    void flow?.fitView({ ...fit, nodes: blocks.filter((b) => !b.hidden).map(({ id }) => ({ id })) })
   }
   function copy(ids: string[]) {
     setClipboard(copyRules(draft.rules, ids))
@@ -1083,7 +1089,7 @@ export function PolicyFlow({
   }, [selected, focus, blocks.length, hasViewport, mobile, flow])
 
   const fitAll = () => {
-    void flow?.fitView(fit)
+    fitVisible()
   }
   const zoomBy = async (increase: boolean) => {
     const api = flow

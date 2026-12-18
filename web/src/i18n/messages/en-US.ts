@@ -561,8 +561,6 @@ export const enUS: Record<MessageKey, string> = {
   'canvas.manualChoice': "Selected member",
   'canvas.members': "Members",
   'canvas.groupMemberCount': "{count} members",
-  'canvas.expandMembers': "Show members",
-  'canvas.collapseMembers': "Hide members",
   'canvas.current': "Current selection",
   'canvas.perConnection': "Per connection",
   'canvas.unknown': "Unknown",

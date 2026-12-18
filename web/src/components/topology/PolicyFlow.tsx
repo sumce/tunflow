@@ -57,7 +57,6 @@ import { type Pick } from './TargetPicker'
 type Content = {
   more?: (at: Point) => void
   compatible?: boolean
-  memberCompatible?: boolean
   frame?: Frame
   kind: 'frame' | 'interface' | 'rule' | 'default' | 'exit' | 'group' | 'chain' | 'action'
   label: string
@@ -75,8 +74,6 @@ type Content = {
   pending?: boolean
   previous?: string
   unused?: boolean
-  expanded?: boolean
-  toggleMembers?: () => void
 }
 type Block = Node<Content & { issue?: string; active: boolean; inspect: () => void }, 'block'>
 
@@ -191,22 +188,6 @@ function FlowBlock({ data, id }: NodeProps<Block>) {
                   </button>
                 ))}
               </div>
-            ) : data.kind === 'group' && data.toggleMembers ? (
-              <button
-                type="button"
-                className="tf-group-toggle nodrag focus-ring flex max-w-full items-center gap-1 text-xs text-muted hover:text-foreground"
-                aria-expanded={!!data.expanded}
-                title={data.expanded ? t('canvas.collapseMembers') : t('canvas.expandMembers')}
-                onClick={(event) => {
-                  event.stopPropagation()
-                  data.toggleMembers?.()
-                }}
-              >
-                <span className="truncate">
-                  {data.detail} · {t(data.expanded ? 'canvas.collapseMembers' : 'canvas.expandMembers')}
-                </span>
-                <ChevronDown size={13} className={data.expanded ? 'shrink-0 rotate-180 transition-transform' : 'shrink-0 transition-transform'} aria-hidden="true" />
-              </button>
             ) : (
               <small title={data.detail}>{data.detail}</small>
             )}
@@ -235,24 +216,6 @@ function FlowBlock({ data, id }: NodeProps<Block>) {
           title={data.rule ? t('canvas.hit') : t('canvas.addHop')}
           position={data.stacked ? Position.Bottom : Position.Right}
           isConnectable={!isExit || data.kind === 'chain' || !!data.frame?.output}
-        />
-      )}
-      {data.kind === 'group' && (
-        <Handle
-          id="member"
-          className="tf-member"
-          type="source"
-          title={t('canvas.memberPort')}
-          position={Position.Bottom}
-        />
-      )}
-      {data.kind === 'exit' && (
-        <Handle
-          id="member-in"
-          className={data.memberCompatible ? 'tf-member tf-compatible' : 'tf-member'}
-          type="target"
-          position={Position.Top}
-          title={t('canvas.memberPort')}
         />
       )}
     </div>
@@ -315,9 +278,6 @@ export function PolicyFlow({
   const container = useRef<HTMLDivElement>(null)
   const [zoom, setZoom] = useState(view.viewport?.zoom ?? 1)
   const [edge, setEdge] = useState('')
-  // Large proxy groups are rendered as one compact card by default. Expanding
-  // is a view-only preference and never changes policy semantics or layout.
-  const [expandedGroups, setExpandedGroups] = useState<string[]>([])
   // React Flow uses measured sizes to keep handle bounds across controlled
   // node updates. Keep these transient dimensions out of the saved layout.
   const [measured, setMeasured] = useState(() => new Map<string, NonNullable<Block['measured']>>())
@@ -709,10 +669,15 @@ export function PolicyFlow({
     c.hops.forEach((id, i) => {
       if (id) levels.set(id, Math.max(levels.get(id) ?? 0, i + 1))
     })
-  for (const g of draft.groups ?? [])
-    for (const id of g.members)
-      levels.set(id, Math.max((levels.get(g.id) ?? 0) + 1, levels.get(id) ?? 0))
-
+  // A proxy group is one component. Its members are configuration exposed by
+  // the Inspector/TargetPicker, never canvas nodes or membership wires. A member
+  // may still appear as an ordinary exit only when a rule, default, or chain
+  // references it directly.
+  const groupedMembers = new Set((draft.groups ?? []).flatMap((g) => g.members))
+  const directTargets = new Set([
+    ...used,
+    ...(draft.chains ?? []).flatMap((c) => c.hops),
+  ])
   const ordered = Array.from(
     new Set([
       ...used,
@@ -722,7 +687,7 @@ export function PolicyFlow({
       ...Object.keys(view.positions).filter((x) => x === 'action:direct' || x === 'action:reject'),
       ...view.nodes,
     ]),
-  )
+  ).filter((id) => !groupedMembers.has(id) || directTargets.has(id))
   const roots = new Set(used.filter((id) => paths.get(id)?.includes(selected)))
   const selectedRule = draft.rules.find((r) => r.id === selected)
   const highlighted = selectedRule?.nodeId ?? (selected === 'default' ? draft.defaultNodeId : '')
@@ -734,9 +699,8 @@ export function PolicyFlow({
     const depth = levels.get(id) ?? 0
     columns.set(depth, [...(columns.get(depth) ?? []), id])
   }
-  // Large groups expand into a readable grid instead of one very tall column.
-  // Eight cards per lane keep the canvas useful; collapsed groups render only
-  // their summary card until the user explicitly expands them.
+  // A wide dependency column (for example hops from many independent chains)
+  // becomes a readable grid instead of one very tall column.
   const rowsPerLane = 8
   const depthX = new Map<number, number>()
   let nextColumnX = mobile ? 292 : 606
@@ -766,7 +730,6 @@ export function PolicyFlow({
         ...data,
         more: (at) => open(at, id),
         compatible: accepts(starting, id, 'in'),
-        memberCompatible: accepts(starting, id, 'member-in'),
         sets: draft.sets,
         issue:
           data.rule && !condition(data.rule).trim()
@@ -901,8 +864,6 @@ export function PolicyFlow({
   })
   if (!draft.rules.length) wire('interface', 'default')
   wire('default', draft.defaultNodeId)
-  for (const group of draft.groups ?? [])
-    for (const member of group.members) wire(group.id, member, 'member')
   for (const chain of draft.chains ?? [])
     chain.hops.forEach((h, i) => wire(i ? chain.hops[i - 1] : chain.id, h, 'hop', chain.id, i))
   ordered.forEach((id) => {
@@ -919,7 +880,6 @@ export function PolicyFlow({
     const status = doc.groupStatus?.find((x) => x.id === id && !x.chainId)
     const action = id.startsWith('action:')
     const kind = g ? 'group' : chain ? 'chain' : action ? 'action' : 'exit'
-    const groupExpanded = g ? expandedGroups.includes(id) : false
     const detail = g
       ? g.members.length === 0
         ? t('canvas.empty_group')
@@ -953,38 +913,8 @@ export function PolicyFlow({
       detail: issue(id) || detail,
       unused: ![...paths.values()].some((ids) => ids.includes(id)),
       hops: chain?.hops.map((h) => ({ id: h, name: name(h), open: () => inspect(h || id) })),
-      expanded: g ? groupExpanded : undefined,
-      toggleMembers: g
-        ? () =>
-            setExpandedGroups((current) =>
-              current.includes(id) ? current.filter((value) => value !== id) : [...current, id],
-            )
-        : undefined,
     })
   })
-  // A group shows one compact summary card by default, even when it contains
-  // dozens of members. Only a node with no other visible reference is hidden;
-  // expanding the group or selecting it reveals its members again.
-  const groupHidden = new Map<string, string>()
-  const usedOutsideGroups = new Set<string>([
-    ...used,
-    ...(draft.chains ?? []).flatMap((c) => c.hops),
-    ...(draft.groups ?? [])
-      .filter((g) => expandedGroups.includes(g.id))
-      .flatMap((g) => g.members),
-  ])
-  if (selected) usedOutsideGroups.add(selected)
-  const collapsedGroups = new Set<string>()
-  for (const g of draft.groups ?? []) {
-    if (expandedGroups.includes(g.id)) continue
-    collapsedGroups.add(g.id)
-    for (const member of g.members) {
-      if (!usedOutsideGroups.has(member) && !groupHidden.has(member)) groupHidden.set(member, g.id)
-    }
-  }
-  for (const w of edges) {
-    if (w.data?.member && (collapsedGroups.has(w.source) || groupHidden.has(w.target))) w.hidden = true
-  }
   const hiddenBy = new Map<string, string>()
   frames.forEach((f, i) => {
     const chain = draft.chains?.find((c) => f.items.includes(c.id))
@@ -1023,7 +953,7 @@ export function PolicyFlow({
       }
     }
   })
-  for (const b of blocks) if (hiddenBy.has(b.id) || groupHidden.has(b.id)) b.hidden = true
+  for (const b of blocks) if (hiddenBy.has(b.id)) b.hidden = true
   const obstacles = blocks
     .filter((b) => !b.hidden)
     .map((b) => ({

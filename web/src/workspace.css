@@ -1317,3 +1317,11 @@
   gap: 6px;
   margin-bottom: 12px;
 }
+.tf-frame-dialog.tf-repair {
+  max-height: min(82dvh, 620px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.tf-repair .tf-fields label, .tf-repair select {
+  min-width: 0;
+}

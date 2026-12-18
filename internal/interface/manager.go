@@ -854,20 +854,16 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 	defer m.mu.Unlock()
 	m.shutdown = true
 	var errs []error
-	for _, e := range m.dedicated {
+	for _, e := range m.engines() {
 		if e.handle != nil {
-			if err := m.backend.StopEngine(ctx, e.handle); err != nil {
+			var touched bool
+			if err := m.loadShared(ctx, e, nil, e.listeners, &touched); err != nil {
 				errs = append(errs, err)
 			}
 		}
 	}
 	m.dedicated = nil
-	if m.shared.handle != nil {
-		if err := m.backend.StopEngine(ctx, m.shared.handle); err != nil {
-			errs = append(errs, err)
-		}
-		m.shared = sharedEngine{}
-	}
+	m.shared = sharedEngine{}
 	for id, inst := range m.runtime {
 		inst.stopping = true
 		if err := m.backend.StopEngine(ctx, inst.handle); err != nil {

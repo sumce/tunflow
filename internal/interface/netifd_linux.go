@@ -84,7 +84,76 @@ func writeNativeSection(ctx context.Context, l nativeListener, remove bool) erro
 	return err
 }
 
-func (linuxBackend) checkNative(ctx context.Context, l nativeListener, known bool) error {
+// Mihomo may leave a detached oif rule when the kernel removes a TUN.
+// Only the exact rule for a registered listener's dedicated IPv6 table
+// can be removed. No routes, main table entries or ingress rules are owned.
+func detachedRule(text, table, device string) (int, error) {
+	var rows []map[string]json.RawMessage
+	if json.Unmarshal([]byte(text), &rows) != nil || rows == nil {
+		return 0, ErrNativeNotReady
+	}
+	priority := 0
+	for _, row := range rows {
+		if string(row["table"]) != strconv.Quote(table) && string(row["table"]) != table {
+			continue
+		}
+		if priority != 0 || len(row) != 5 || string(row["src"]) != `"all"` || string(row["oif"]) != strconv.Quote(device) ||
+			string(row["oif_detached"]) != "null" || json.Unmarshal(row["priority"], &priority) != nil ||
+			priority < 1 || priority >= 32766 {
+			return 0, ErrNativeNotReady
+		}
+	}
+	return priority, nil
+}
+
+func (linuxBackend) releaseNative(ctx context.Context, l nativeListener) error {
+	if !l.Policy.IPv6 {
+		return nil
+	}
+	if l.ipv6Table() <= 930000 || len(l.ID) != 19 || !strings.HasPrefix(l.ID, "if_") || l.Device != deviceName(l.ID) || l.Logical != "tf_"+l.ID[3:11] {
+		return ErrNativeNotReady
+	}
+	table := strconv.Itoa(l.ipv6Table())
+	text, err := runCommand(ctx, "ip", "-6", "-j", "-N", "rule", "show")
+	if err != nil {
+		return ErrNativeNotReady
+	}
+	priority, err := detachedRule(text, table, l.Device)
+	if err != nil || priority == 0 {
+		return err
+	}
+	if ok, err := nativeSection(ctx, l); err != nil || !ok {
+		return ErrNativeNotReady
+	}
+	if _, err := os.Lstat("/sys/class/net/" + l.Device); !os.IsNotExist(err) {
+		return ErrNativeNotReady
+	}
+	routes, err := runCommand(ctx, "ip", "-6", "-j", "-N", "route", "show", "table", "all")
+	var entries []struct{ Table string }
+	if err != nil || json.Unmarshal([]byte(routes), &entries) != nil || entries == nil {
+		return ErrNativeNotReady
+	}
+	for _, entry := range entries {
+		if entry.Table == table {
+			return ErrNativeNotReady
+		}
+	}
+	if _, err = runCommand(ctx, "ip", "-6", "rule", "del", "priority", strconv.Itoa(priority), "from", "all", "oif", l.Device, "lookup", table); err != nil {
+		return ErrNativeNotReady
+	}
+	return nil
+}
+
+func (b linuxBackend) checkNative(ctx context.Context, l nativeListener, known bool) error {
+	exists, err := nativeSection(ctx, l)
+	if err != nil {
+		return err
+	}
+	if exists && !known && l.Policy.IPv6 {
+		if err := b.releaseNative(ctx, l); err != nil {
+			return err
+		}
+	}
 	if l.Policy.IPv6 {
 		table := strconv.Itoa(l.ipv6Table())
 		if table == "0" {
@@ -105,10 +174,6 @@ func (linuxBackend) checkNative(ctx context.Context, l nativeListener, known boo
 				}
 			}
 		}
-	}
-	exists, err := nativeSection(ctx, l)
-	if err != nil {
-		return err
 	}
 	if !exists {
 		objects, err := runCommand(ctx, "ubus", "list")

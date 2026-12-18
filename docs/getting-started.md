@@ -21,24 +21,24 @@
 
 ## 1. 安装或升级 OpenWrt APK
 
-在 [OpenWrt APK 构建记录](https://github.com/sumce/tunflow/actions/workflows/openwrt-apk.yml) 中选择对应版本的成功构建，下载并解压 `tunflow-openwrt-x86_64-apk`，得到 `.apk` 和 `sha256sums`。以下以 r6 为例。在管理电脑上将 `router.example.invalid` 替换为实际管理地址，上传文件并登录路由器。
+在 [OpenWrt APK 构建记录](https://github.com/sumce/tunflow/actions/workflows/openwrt-apk.yml) 中选择对应版本的成功构建，下载并解压 `tunflow-openwrt-x86_64-apk`，得到 `.apk` 和 `sha256sums`。以下以 r11 为例。在管理电脑上将 `router.example.invalid` 替换为实际管理地址，上传文件并登录路由器。
 
 ```sh
-scp tunflow-0.1.0_alpha2-r10.apk root@router.example.invalid:/tmp/
+scp tunflow-0.1.0_alpha2-r11.apk root@router.example.invalid:/tmp/
 ssh root@router.example.invalid
 ```
 
 在路由器上计算包的 SHA-256，与构建产物中 `sha256sums` 的对应行核对。
 
 ```sh
-sha256sum /tmp/tunflow-0.1.0_alpha2-r10.apk
+sha256sum /tmp/tunflow-0.1.0_alpha2-r11.apk
 ```
 
 仅在确认构建来源可信且摘要相同后安装。`--allow-untrusted` 允许安装此体验包，摘要检查不能代替来源验证。
 
 ```sh
 apk update
-apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r10.apk
+apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r11.apk
 ```
 
 软件包从 OpenWrt 软件源解析 `kmod-tun`、`ip-full`、`firewall4` 和 `ca-bundle`。Mihomo 内核由 TunFlow 在 WebUI 中下载和校验。

@@ -18,7 +18,7 @@
   <a href="LICENSE">MIT</a>
 </p>
 
-> **0.1.0-alpha.2 开发版 · r10**　`/topology` 已支持真实接口、节点和策略应用。在 OpenWrt QEMU 上验证了[多接口转发](docs/spikes/005-canvas.md)和[多入口共用出口、策略回滚与入口分流](docs/spikes/006-canvas-paths.md)。
+> **0.1.0-alpha.2 开发版 · r11**　`/topology` 已支持真实接口、节点和策略应用。在 OpenWrt QEMU 上验证了[多接口转发](docs/spikes/005-canvas.md)和[多入口共用出口、策略回滚与入口分流](docs/spikes/006-canvas-paths.md)。
 
 ## 设计目标 · 一个 LAN，多个出口
 
@@ -56,7 +56,7 @@ flowchart TD
 
 ## 在 OpenWrt 试用
 
-1. 使用 OpenWrt 25.12.6 x86_64 或 aarch64_generic 测试环境。前往 [OpenWrt APK 构建记录](https://github.com/sumce/tunflow/actions/workflows/openwrt-apk.yml)，选择对应代码版本的成功构建，按 `apk --print-arch` 下载对应架构的 APK。按[安装指南](docs/getting-started.md)核对校验值并安装。
+1. 使用 OpenWrt 25.12.6 x86_64 或 aarch64_generic 测试环境。前往 [OpenWrt APK 构建记录](https://github.com/sumce/tunflow/actions/workflows/openwrt-apk.yml)，选择对应代码版本的成功构建，按 `cat /etc/apk/arch` 的结果下载对应架构的 APK。按[安装指南](docs/getting-started.md)核对校验值并安装。
 2. OpenWrt 服务默认要求登录，在路由器的私密 SSH 终端读取 `/srv/tunflow/access.json`，使用 `admin` 管理或 `viewer` 只读。保持 Controller 监听 `127.0.0.1:8080`，在管理电脑上用 SSH 端口转发访问。将示例主机名替换为路由器的管理地址。
 
    ```sh

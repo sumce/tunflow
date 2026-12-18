@@ -276,13 +276,9 @@ export function PolicyEditor({ item, items, library, choose, create, reload }: P
       ...nextLayout.nodes,
       'action:direct',
       'action:reject',
-      ...(nextLayout.frames ?? []).map((f) => f.id),
       ...(next.groups ?? []).flatMap((g) => [g.id, ...g.members]),
       ...(next.chains ?? []).flatMap((c) => [c.id, ...c.hops]),
     ])
-    const positions = Object.fromEntries(
-      Object.entries(nextLayout.positions).filter(([id]) => keys.has(id)),
-    )
     const frames = nextLayout.frames
       ?.map((f) => ({
         ...f,
@@ -291,6 +287,10 @@ export function PolicyEditor({ item, items, library, choose, create, reload }: P
         output: keys.has(f.output) ? f.output : '',
       }))
       .filter((f) => f.items.length)
+    for (const f of frames ?? []) keys.add(f.id)
+    const positions = Object.fromEntries(
+      Object.entries(nextLayout.positions).filter(([id]) => keys.has(id)),
+    )
     setDoc({ ...doc, draft: next, layout: { ...nextLayout, frames, positions }, issues: [] })
     setMessage('')
     setDirty(true)

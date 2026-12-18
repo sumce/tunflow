@@ -1,6 +1,6 @@
 # 运行管理与恢复
 
-适用于 0.1.0-alpha.2 r10。先查看[安装与服务管理](../openwrt/README.md)。使用原生模式时，由 OpenWrt 决定哪些来源进入 TUN，TunFlow 不设置系统默认路由。
+适用于 0.1.0-alpha.2 r11。先查看[安装与服务管理](../openwrt/README.md)。使用原生模式时，由 OpenWrt 决定哪些来源进入 TUN，TunFlow 不设置系统默认路由。
 
 ## 登录
 
@@ -33,17 +33,46 @@ Basic 认证本身不加密，使用 SSH 隧道。浏览器可能缓存凭据，
 
 ## 安装包升级与回退
 
-1. 确认 `apk --print-arch`、包来源和 SHA-256，保留当前安装包及适用版本的系统快照。撤销或暂时阻断外部引流，记录运行中的接口及已应用修订号。
+1. 确认 `cat /etc/apk/arch` 的输出、包来源和 SHA-256，保留当前安装包及适用版本的系统快照。撤销或暂时阻断外部引流，记录运行中的接口及已应用修订号。
 2. 停止服务。在受保护的外部存储上备份实际数据目录、`/etc/config/tunflow` 和 `/etc/config/network`。备份包含敏感信息。不要在运行中仅复制单个数据库文件。
 3. 将对应架构的新包放入 /tmp，执行下列命令。仅对已核验的自建包使用本地安装选项。出现依赖不匹配时先修正软件源及目标架构。
 
 ```sh
 apk update
-apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r10.apk
+apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r11.apk
 /etc/init.d/tunflow restart
-apk info -v tunflow
+apk list --installed tunflow
 sha256sum /proc/$(pidof tunflow)/exe /usr/bin/tunflow
 ```
 
 4. 登录确认已选内核、实际版本、逻辑接口、已应用策略和草稿。验证测试客户端的真实出口和失败行为后再恢复外部引流。
 5. 仅内核异常时在「设置」选择回退。包回退时先停止服务，保留故障现场，按匹配版本的快照恢复数据和服务配置，并装回原包。原生接口 UCI 映射逐条核对，不要覆盖其他网络变更。旧版本可能没有认证，须保持回环访问。跨数据库版本优先使用完整的升级前快照。
+
+## 原生接口离线时阻断
+
+外部策略路由在查表无结果时会继续查下一条规则。TUN 重建、引擎退出或设备移除时，指向该设备的路由可能消失。应由入口策略的所有者在同一选择条件下先查专用表，再明确拒绝未找到路径的流量。检查两个地址族，不允许未经授权改用主表。
+
+下面仅为隔离测试拓扑的临时命令。vclient 是专用的测试入站设备，表 101 只含受管测试目标。不要把整段直接套到实际 LAN。实际入口应限定要代理的客户端、目标和协议，排除管理、本地和明确走原路的流量，并持久化到相应的 OpenWrt 配置。已有防火墙或策略路由管理器可提供等价功能。
+
+```sh
+ip -4 rule add priority 10002 iif vclient prohibit
+ip -4 rule add priority 10001 iif vclient lookup 101
+ip -6 rule add priority 10002 iif vclient prohibit
+ip -6 rule add priority 10001 iif vclient lookup 101
+```
+
+保持拒绝规则，验证 TUN 在线时新请求命中选定代理、下线时连接失败、绑定新设备后恢复相同出口。核对非受管客户端和管理链路不受影响。若规则优先级被其他策略覆盖，先停止引流再修正。TunFlow 不会替管理员创建这些外部规则。
+
+## 安装包回退示例
+
+在隔离测试机上已从 r10 回到 r9。先按上文停止引流并备份。仅在依赖都已安装且软件包可信时执行以下本地安装命令。包的自动启动可能发生在安装期间，阻断规则应一直保留。
+
+```sh
+/etc/init.d/tunflow stop
+apk add --no-network --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r9.apk
+/etc/init.d/tunflow restart
+apk list --installed tunflow
+sha256sum /proc/$(pidof tunflow)/exe /usr/bin/tunflow
+```
+
+核对 /etc/config/tunflow 与可能存在的 .apk-new，确认管理认证及已应用修订。r9 没有默认管理认证。该回退示例不保证更早的数据库可以兼容新功能。

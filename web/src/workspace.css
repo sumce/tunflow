@@ -1156,3 +1156,96 @@
     padding: 4px 10px;
   }
 }
+
+.tf-cmenu {
+  position: fixed;
+  z-index: 120;
+  padding: 6px;
+  width: min(266px, 94vw);
+  max-height: min(75dvh, 480px);
+  overflow-y: auto;
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 35px #0e1f3926;
+  font-size: 14px;
+}
+.tf-cmenu button,
+.tf-cmenu input {
+  width: 100%;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 36px;
+  padding: 6px 10px;
+  text-align: left;
+  border-radius: 9px;
+}
+.tf-cmenu span {
+  overflow-wrap: anywhere;
+}
+.tf-cmenu input {
+  border: 1px solid var(--border);
+  margin-bottom: 4px;
+}
+.tf-cmenu button:is(:hover, :focus-visible):enabled {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  outline: none;
+}
+.tf-cmenu button:disabled {
+  opacity: 0.45;
+}
+.tf-cmenu kbd {
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+}
+.tf-cmenu .destructive {
+  color: var(--danger);
+}
+.tf-flow .react-flow__node.selected .tf-block {
+  outline: 2px solid var(--accent);
+}
+.tf-flow .react-flow__node.selected .tf-block:not(.interface) {
+  background: var(--surface);
+}
+.tf-flow .tf-more {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+.tf-flow .tf-more:hover {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.tf-flow .tf-block-label {
+  padding-right: 24px;
+}
+.tf-flow .tf-bend {
+  fill: var(--surface);
+  stroke: var(--accent);
+  stroke-width: 2;
+  cursor: move;
+  pointer-events: all;
+  touch-action: none;
+}
+.tf-flow .react-flow__handle.tf-compatible {
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+@media (pointer: coarse) {
+  .tf-cmenu button {
+    min-height: 44px;
+  }
+  .tf-flow .tf-more {
+    top: 0;
+    right: 0;
+    height: 44px;
+    width: 44px;
+  }
+}

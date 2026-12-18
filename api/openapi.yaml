@@ -1884,7 +1884,7 @@ components:
       required: [id, direction, cidr, nodeId]
       properties:
         id: { type: string, pattern: '^[a-zA-Z0-9_-]{1,64}$' }
-        direction: { enum: [source, destination, domain, suffix, keyword, geoip] }
+        direction: { enum: [source, destination, domain, suffix, keyword, geoip, ip-set, source-set, device, domain-set] }
         value:
           type: string
           maxLength: 253
@@ -1901,6 +1901,30 @@ components:
       properties:
         name: { type: string }
         defaultNodeId: { $ref: "#/components/schemas/TargetId" }
+        dedicated: { type: boolean, default: false, description: Stop before changing engine isolation }
+        dns:
+          type: array
+          description: Upstream IPs, one private resolver per dedicated engine. Nonempty forces isolation.
+          maxItems: 4
+          items: { type: string }
+        ipv6: { type: boolean, default: false }
+        udp: { type: boolean, default: false, description: Allow UDP including QUIC on compatible paths }
+        sets:
+          type: array
+          maxItems: 128
+          description: Revision-local sets. Rule value references the matching set ID. Device entries are host addresses. Domain entries match the suffix and apex.
+          items:
+            type: object
+            required: [id, name, kind, entries]
+            additionalProperties: false
+            properties:
+              id: { type: string, pattern: '^set:[a-zA-Z0-9_-]{1,64}$' }
+              name: { type: string }
+              kind: { enum: [ip-set, source-set, device, domain-set] }
+              entries:
+                type: array
+                maxItems: 4096
+                items: { type: string, maxLength: 254 }
         groups:
           type: array
           maxItems: 128
@@ -1915,6 +1939,19 @@ components:
           description: Highest priority first. The first match wins.
           items:
             $ref: "#/components/schemas/PolicyRule"
+    CanvasFrame:
+      type: object
+      additionalProperties: false
+      required: [id, name, items, collapsed, input, output, inLabel, outLabel]
+      properties:
+        id: { type: string, pattern: '^frame:[a-zA-Z0-9_-]{1,64}$' }
+        name: { type: string }
+        items: { type: array, minItems: 1, maxItems: 512, uniqueItems: true, items: { type: string } }
+        collapsed: { type: boolean }
+        input: { type: string, description: Bound target ID or empty }
+        output: { type: string, description: Bound rule or chain ID or empty }
+        inLabel: { type: string }
+        outLabel: { type: string }
     CanvasLayout:
       type: object
       additionalProperties: false
@@ -1926,6 +1963,20 @@ components:
           uniqueItems: true
           description: Pinned library IDs. Referenced members and targets are protected independently.
           items: { type: string }
+        frames:
+          type: array
+          maxItems: 128
+          items: { $ref: "#/components/schemas/CanvasFrame" }
+        templates:
+          type: array
+          maxItems: 64
+          items:
+            type: object
+            required: [frame, policy]
+            additionalProperties: false
+            properties:
+              frame: { $ref: "#/components/schemas/CanvasFrame" }
+              policy: { $ref: "#/components/schemas/InterfacePolicy" }
         bends:
           type: object
           description: Ordered orthogonal waypoints by edge ID. Layout only.
@@ -2025,7 +2076,7 @@ components:
             properties:
               object: { type: string }
               code:
-                enum: [missing_target, missing_node, invalid_name, duplicate_name, invalid_cidr, shadowed, invalid_country, invalid_domain, missing_geoip, ingress_conflict, empty_group, duplicate_member, missing_selection, invalid_mode, short_chain, invalid_hop, incompatible_hop, cycle]
+                enum: [missing_target, missing_node, invalid_name, duplicate_name, invalid_cidr, shadowed, invalid_country, invalid_domain, invalid_dns, invalid_set, missing_geoip, ingress_conflict, empty_group, duplicate_member, missing_selection, invalid_mode, short_chain, invalid_hop, incompatible_hop, cycle]
               hop: { type: integer, minimum: 1 }
               shadowedBy: { type: string, description: Earlier rule ID for a nonblocking warning }
     InterfaceRequest:
@@ -2306,7 +2357,7 @@ components:
             `download_busy`, `download_not_found`, `forbidden`,
             `interface_not_found`, `interface_exists`, `core_not_prepared`,
             `exit_unavailable`, `apply_failed_restored`, `rollback_failed`,
-            `stale_policy`, `invalid_policy`, `native_not_ready`,
+            `stale_policy`, `isolation_change`, `invalid_policy`, `native_not_ready`,
             `subscription_not_found`, `subscription_in_use`,
             `subscription_refresh_failed`, `node_not_found`, `node_in_use`,
             `node_managed`, `delay_failed`, `delay_timeout`, `delay_unavailable`,

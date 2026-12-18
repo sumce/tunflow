@@ -62,6 +62,7 @@ export type InterfaceInput = {
 }
 
 export type InterfaceErrorKind =
+  | 'isolation_change'
   | 'stale_policy'
   | 'native_not_ready'
   | 'invalid_policy'
@@ -99,6 +100,7 @@ const ERROR_BY_STATUS: Record<number, Partial<Record<string, InterfaceErrorKind>
     node_not_found: 'node_not_found',
   },
   409: {
+    isolation_change: 'isolation_change',
     stale_policy: 'stale_policy',
     invalid_policy: 'invalid_policy',
     native_not_ready: 'native_not_ready',
@@ -230,11 +232,7 @@ export async function interfaceRequest<T>(
 }
 
 function isInterfaceList(value: unknown): value is { interfaces: VirtualInterface[] } {
-  return (
-    isRecord(value) &&
-    Array.isArray(value.interfaces) &&
-    value.interfaces.every(isVirtualInterface)
-  )
+  return isRecord(value) && Array.isArray(value.interfaces) && value.interfaces.every(isVirtualInterface)
 }
 
 export function fetchInterfaces(): Promise<VirtualInterface[]> {
@@ -247,12 +245,7 @@ export function fetchInterfaces(): Promise<VirtualInterface[]> {
 }
 
 export function fetchCoreRuntime(): Promise<CoreRuntimeStatus> {
-  return interfaceRequest(
-    '/api/v1/core/runtime',
-    { method: 'GET' },
-    isCoreRuntimeStatus,
-    15_000,
-  )
+  return interfaceRequest('/api/v1/core/runtime', { method: 'GET' }, isCoreRuntimeStatus, 15_000)
 }
 
 export function prepareCore(version?: string): Promise<CoreRuntimeStatus> {

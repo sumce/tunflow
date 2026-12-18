@@ -1,8 +1,11 @@
 import { interfaceRequest } from './interfaces'
 
+export const setKinds = ['source-set', 'ip-set', 'domain-set', 'device'] as const
+export type SetKind = (typeof setKinds)[number]
+export type MatchSet = { id: string; name: string; kind: SetKind; entries: string[] }
 export type Rule = {
   id: string
-  direction: 'source' | 'destination' | 'domain' | 'suffix' | 'keyword' | 'geoip'
+  direction: 'source' | 'destination' | 'domain' | 'suffix' | 'keyword' | 'geoip' | SetKind
   value?: string
   cidr: string
   nodeId: string
@@ -25,6 +28,11 @@ export type GroupStatus = {
   availability: Record<string, boolean>
 }
 export type Policy = {
+  sets?: MatchSet[]
+  ipv6?: boolean
+  udp?: boolean
+  dns?: string[]
+  dedicated?: boolean
   name: string
   defaultNodeId: string
   rules: Rule[]
@@ -71,7 +79,20 @@ export function traceRoute(id: string, source: string, destination: string, ingr
   )
 }
 export type Point = { x: number; y: number }
+export type Frame = {
+  id: string
+  name: string
+  items: string[]
+  collapsed: boolean
+  input: string
+  output: string
+  inLabel: string
+  outLabel: string
+}
+export type Template = { frame: Frame; policy: Policy }
 export type Layout = {
+  frames?: Frame[]
+  templates?: Template[]
   bends?: Record<string, Point[]>
   nodes: string[]
   positions: Record<string, Point>
@@ -83,6 +104,8 @@ export type Issue = {
     | 'missing_target'
     | 'missing_node'
     | 'invalid_cidr'
+    | 'invalid_dns'
+    | 'invalid_set'
     | 'invalid_name'
     | 'duplicate_name'
     | 'shadowed'

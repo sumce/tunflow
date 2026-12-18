@@ -20,7 +20,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=tunflow
 PKG_VERSION:=0.1.0_alpha2
-PKG_RELEASE:=8
+PKG_RELEASE:=9
 TUNFLOW_VERSION:=0.1.0-alpha.2
 
 PKG_LICENSE:=MIT
@@ -36,13 +36,14 @@ include $(INCLUDE_DIR)/package.mk
 # requires Go 1.27.5. The build therefore uses the host Go selected by CI (or
 # any Go >= 1.27.5 in PATH); the OpenWrt SDK still produces the package.
 TUNFLOW_GO?=go
+TUNFLOW_GOARCH:=$(if $(filter aarch64,$(ARCH)),arm64,amd64)
 
 define Package/tunflow
   SECTION:=net
   CATEGORY:=Network
   TITLE:=TunFlow visual TUN interface and proxy manager
   URL:=https://github.com/sumce/tunflow
-  DEPENDS:=+ca-bundle +firewall4 +ip-full +kmod-tun
+  DEPENDS:=@(x86_64||aarch64) +ca-bundle +firewall4 +ip-full +kmod-tun
 endef
 
 define Package/tunflow/description
@@ -70,7 +71,7 @@ endef
 
 define Build/Compile
 	cd $(PKG_BUILD_DIR) && \
-		CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$(TUNFLOW_GOARCH) \
 		$(TUNFLOW_GO) build -trimpath -buildvcs=false -tags embedweb \
 			-ldflags "-s -w -X main.version=$(TUNFLOW_VERSION)" \
 			-o tunflow ./cmd/tunflow

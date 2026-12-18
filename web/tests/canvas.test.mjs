@@ -50,3 +50,19 @@ test('waypoints stay orthogonal and aligned endpoints are horizontal', () => {
   assert.equal(pathThrough(a, b, []), 'M 1,2 H 6')
   assert.match(pathThrough(a, b, [{ x: 3, y: 4 }]), /H 3 V 4/)
 })
+
+import { capture, instantiate } from '../src/components/topology/subgraphs.ts'
+test('template instances copy group and chain definitions but retain node references', () => {
+  const p = { ...snapshot.draft, chains: [{ id: 'chain:o', hops: ['group:a', 'X'] }] }
+  const f = { id: 'frame:x', items: ['chain:o'], input: 'chain:o', output: 'chain:o', name: 'Lab' }
+  const t = capture(f, p)
+  const a = instantiate(t, p),
+    b = instantiate(t, a.draft)
+  const [, first, second] = b.draft.chains
+  assert.notEqual(first.id, second.id)
+  assert.notEqual(first.hops[0], second.hops[0])
+  assert.equal(first.hops[1], second.hops[1])
+  b.draft.groups[1].members.pop()
+  assert.deepEqual(b.draft.groups[2].members, ['B', 'C'])
+  assert.equal(b.frame.input, second.id)
+})

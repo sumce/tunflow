@@ -1,18 +1,18 @@
 # TunFlow OpenWrt 安装包（0.1.0-alpha.2）
 
-本目录提供 **OpenWrt 25.12.6 x86_64** 可安装的 TunFlow 体验版：一个 `tunflow` 二进制（内嵌 WebUI）+ procd 服务 + UCI 配置 + 卸载清理辅助脚本。Mihomo 内核仍由 TunFlow 在运行时下载、校验和运行，**不是**本软件包的依赖。0.1.0-alpha.2（包 release 7）包含原生 netifd 接口、可执行画布、多订阅管理、节点聚合与筛选、手动节点、真实 Mihomo 节点延迟检测、虚拟接口节点模式、运行中更换出口预检、切换与重启期间的流量保护、独立回滚、接口重启、分层诊断和首次使用引导。
+本目录提供 **OpenWrt 25.12.6 x86_64** 可安装的 TunFlow 体验版：一个 `tunflow` 二进制（内嵌 WebUI）+ procd 服务 + UCI 配置 + 卸载清理辅助脚本。Mihomo 内核仍由 TunFlow 在运行时下载、校验和运行，**不是**本软件包的依赖。0.1.0-alpha.2（包 release 9）包含原生 netifd 接口、可执行画布、多订阅管理、节点聚合与筛选、手动节点、真实 Mihomo 节点延迟检测、虚拟接口节点模式、运行中更换出口预检、切换与重启期间的流量保护、独立回滚、接口重启、分层诊断和首次使用引导。
 
-> 这是 alpha 体验包，不是正式 Release。当前仅构建 x86_64；管理端只监听回环地址，没有认证，必须通过 SSH 端口转发或受控本机环境访问，不能暴露到 LAN/WAN。
+> 这是 alpha 体验包，不是正式 Release。构建目标为 x86_64 和 aarch64_generic；管理端只监听回环地址，没有认证，必须通过 SSH 端口转发或受控本机环境访问，不能暴露到 LAN/WAN。
 
 ## 安装
 
 从 PR 的 GitHub Actions Artifact 下载 `tunflow-openwrt-x86_64-apk`（压缩包内包含 `.apk` 与 `sha256sums`），在路由器上安装：
 
 ```sh
-scp tunflow-0.1.0_alpha2-r7.apk root@<router>:/tmp/
+scp tunflow-0.1.0_alpha2-r9.apk root@<router>:/tmp/
 ssh root@<router>
 apk update
-apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r7.apk
+apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r9.apk
 ```
 
 包依赖会由软件源解析：`kmod-tun`、`ip-full`、`firewall4`、`ca-bundle`。安装完成后服务默认启用并启动，监听 `127.0.0.1:8080`。若需要手动管理：
@@ -77,3 +77,7 @@ apk del tunflow
 - 接口“检测连接”是服务端分层检查；它不能证明指定 LAN 测试设备确实经过了 TUN。实际出网、出口地址变化、TUN 计数和未选中设备隔离必须在真实设备上确认。
 - 管理端保持回环监听，SSH 端口转发是当前推荐访问方式。
 - 本包是 alpha 体验构建，不发布正式 Release。0.1.0-alpha.1 已由负责人完成实际安装验收；0.1.0-alpha.2（包 release 5）的安装、从 alpha.1 升级、真实出网和卸载清理仍需以负责人设备验证为准。
+
+### 构建架构
+
+CI 分别使用 x86/64 与 armsr/armv8 SDK，校验 SDK 摘要和生成的 ELF 架构。ARM64 产物为 aarch64_generic，仅在目标的 apk --print-arch 与此一致时安装。其他 ARM64 优化目标需要对应 SDK。安装前先查校验值和包架构，不能只凭处理器名称判断。

@@ -213,3 +213,25 @@ func TestChangedRulePreflightsAlreadyReferencedFailure(t *testing.T) {
 		t.Fatalf("unexpected outcome: %v", err)
 	}
 }
+
+func TestDNSRequiresPrivateEngine(t *testing.T) {
+	m, _ := newTestManagerWithNodes(t, &fakeNodeProvider{nodes: map[string]subscription.Node{}})
+	ctx := context.Background()
+	n, issues := routing.Normalize(routing.Policy{Name: "DNS", DefaultNodeID: routing.Reject, DNS: []string{"192.0.2.53"}, IPv6: true, UDP: true}, nil)
+	if !n.Dedicated || !routing.Valid(issues) {
+		t.Fatal(n, issues)
+	}
+	l := nativeListener{ID: "one", Device: "tf1", Address: "198.18.0.5/30", Policy: n}
+	e := &sharedEngine{key: "one", port: 2345}
+	data, err := m.engineConfig(ctx, e, listeners{"one": l})
+	if err != nil || !bytes.Contains(data, []byte("192.0.2.53")) || !bytes.Contains(data, []byte("auto-route: false")) || !bytes.Contains(data, []byte("inet6-address")) {
+		t.Fatalf("missing listener settings %v", err)
+	}
+	if _, err = m.sharedConfig(ctx, listeners{"one": l, "two": l}); !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatal("leaked DNS across listeners")
+	}
+	n.DNS = []string{"localhost"}
+	if _, issues = routing.Normalize(n, nil); routing.Valid(issues) {
+		t.Fatal("unvalidated DNS input")
+	}
+}

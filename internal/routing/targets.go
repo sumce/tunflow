@@ -217,5 +217,5 @@ func (p Policy) samePath(old Policy, id string) bool {
 }
 
 func (p Policy) SameRoutes(old Policy) bool {
-	return p.DefaultNodeID == old.DefaultNodeID && reflect.DeepEqual(p.Rules, old.Rules) && len(p.ChangedTargets(old)) == 0
+	return p.Dedicated == old.Dedicated && slices.Equal(p.DNS, old.DNS) && p.IPv6 == old.IPv6 && p.UDP == old.UDP && reflect.DeepEqual(p.Sets, old.Sets) && p.DefaultNodeID == old.DefaultNodeID && reflect.DeepEqual(p.Rules, old.Rules) && len(p.ChangedTargets(old)) == 0
 }

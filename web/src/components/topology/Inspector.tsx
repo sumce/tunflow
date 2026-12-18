@@ -1,3 +1,5 @@
+import { setKinds, type SetKind } from '../../lib/policy'
+import { uid } from './editing'
 import { pathNames } from './paths'
 import {
   ArrowDown,
@@ -95,6 +97,7 @@ export function Inspector({
     rules.splice(i + step, 0, rule)
     change({ ...draft, rules })
   }
+  const set = rule && draft.sets?.find((x) => x.id === rule.value)
   const sourceLinks = (
     <>
       <Link to="/nodes">{t('canvas.addNode')}</Link>
@@ -256,7 +259,7 @@ export function Inspector({
       ) : (
         <>
           {rule ? (
-            <Condition rule={rule} patch={patch} />
+            <Condition rule={rule} sets={draft.sets} patch={patch} />
           ) : (
             selected === 'interface' && (
               <label>
@@ -316,6 +319,85 @@ export function Inspector({
               <p>{t('canvas.firstMatch')}</p>
             </section>
           )}
+          {rule && setKinds.includes(rule.direction as SetKind) && (
+            <section className="tf-fields">
+              {set && (
+                <>
+                  <input
+                    aria-label={t('canvas.newSet')}
+                    value={set.name}
+                    maxLength={48}
+                    onChange={(e) =>
+                      change({
+                        ...draft,
+                        sets: draft.sets?.map((s) => (s === set ? { ...s, name: e.target.value } : s)),
+                      })
+                    }
+                  />
+                  <label>
+                    {t('canvas.setEntries')}
+                    <textarea
+                      rows={6}
+                      spellCheck={false}
+                      value={set.entries.join('\n')}
+                      onChange={(e) =>
+                        change({
+                          ...draft,
+                          sets: draft.sets?.map((s) =>
+                            s === set ? { ...s, entries: e.target.value.split('\n') } : s,
+                          ),
+                        })
+                      }
+                    />
+                  </label>
+                  <p>{t('canvas.setHelp')}</p>
+                  <button
+                    className="tf-tool destructive"
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          t('canvas.removeSet') +
+                            ' · ' +
+                            set.name +
+                            ' (' +
+                            draft.rules.filter((r) => r.value === set.id).length +
+                            ')',
+                        )
+                      )
+                        change({
+                          ...draft,
+                          sets: draft.sets?.filter((s) => s !== set),
+                          rules: draft.rules.map((r) => (r.value === set.id ? { ...r, value: '' } : r)),
+                        })
+                    }}
+                  >
+                    {t('canvas.removeSet')}
+                  </button>
+                </>
+              )}
+              <button
+                className="tf-tool outlined"
+                onClick={() => {
+                  const id = uid('set:')
+                  change({
+                    ...draft,
+                    sets: [
+                      ...(draft.sets ?? []),
+                      {
+                        id,
+                        name: t('canvas.newSet') + ' ' + ((draft.sets?.length ?? 0) + 1),
+                        kind: rule.direction as SetKind,
+                        entries: [],
+                      },
+                    ],
+                    rules: draft.rules.map((r) => (r === rule ? { ...r, value: id } : r)),
+                  })
+                }}
+              >
+                {t('canvas.newSet')}
+              </button>
+            </section>
+          )}
           {selected === 'interface' && (
             <>
               <dl>
@@ -332,6 +414,44 @@ export function Inspector({
                 {item.state === 'running' ? <Square size={15} /> : <Play size={15} />}
                 {t(item.state === 'running' ? 'interfaces.action.stop' : 'interfaces.action.start')}
               </button>
+              <section className="tf-fields">
+                <h3>{t('canvas.protocols')}</h3>
+                {(['udp', 'ipv6'] as const).map((k) => (
+                  <label key={k}>
+                    <input
+                      type="checkbox"
+                      checked={!!draft[k]}
+                      onChange={(e) => change({ ...draft, [k]: e.target.checked })}
+                    />
+                    {k === 'udp' ? 'UDP / QUIC' : 'IPv6'}
+                  </label>
+                ))}
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={!!draft.dedicated || !!draft.dns?.length}
+                    disabled={!!draft.dns?.length}
+                    onChange={(e) => change({ ...draft, dedicated: e.target.checked })}
+                  />
+                  {t('canvas.dedicated')}
+                </label>
+                <label>
+                  {t('canvas.dns')}
+                  <textarea
+                    rows={2}
+                    value={draft.dns?.join('\n') ?? ''}
+                    onChange={(e) =>
+                      change({
+                        ...draft,
+                        dedicated: true,
+                        dns: e.target.value ? e.target.value.split('\n') : undefined,
+                      })
+                    }
+                  />
+                </label>
+                <p>{t('canvas.dnsHelp')}</p>
+                <p>{t('canvas.protocolHelp')}</p>
+              </section>
               <p>{t('canvas.scope')}</p>
               <Link to="/interfaces">{t('nav.interfaces')}</Link>
             </>

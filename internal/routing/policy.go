@@ -10,6 +10,12 @@ import (
 )
 
 type Policy struct {
+	Dedicated bool       `json:"dedicated,omitempty"`
+	DNS       []string   `json:"dns,omitempty"`
+	Sets      []MatchSet `json:"sets,omitempty"`
+	IPv6      bool       `json:"ipv6,omitempty"`
+	UDP       bool       `json:"udp,omitempty"`
+
 	Name          string  `json:"name"`
 	DefaultNodeID string  `json:"defaultNodeId"`
 	Rules         []Rule  `json:"rules"` // array order is explicit priority
@@ -31,7 +37,9 @@ type Point struct {
 }
 
 type Layout struct {
-	Bends map[string][]Point `json:"bends,omitempty"`
+	Frames    []Frame            `json:"frames,omitempty"`
+	Templates []Template         `json:"templates,omitempty"`
+	Bends     map[string][]Point `json:"bends,omitempty"`
 
 	Nodes     []string         `json:"nodes"` // library nodes on the canvas, including unused ones
 	Positions map[string]Point `json:"positions"`
@@ -66,7 +74,7 @@ func ValidName(name string) bool { return namePattern.MatchString(name) }
 // CheckShape bounds the wire format, including incomplete drafts. References
 // to missing definitions are reported on the owning object by Normalize.
 func CheckShape(p Policy, l Layout) bool {
-	if len(p.Rules) > 512 || len(l.Nodes) > 512 || len(l.Positions) > 1536 || len(p.Name) > 192 || len(p.Groups) > 128 || len(p.Chains) > 64 {
+	if len(p.DNS) > 4 || !p.setShape() || len(p.Rules) > 512 || len(l.Nodes) > 512 || len(l.Positions) > 1536 || len(p.Name) > 192 || len(p.Groups) > 128 || len(p.Chains) > 64 {
 		return false
 	}
 	objects := map[string]bool{"interface": true, "default": true, Direct: true, Reject: true, Original: true}
@@ -122,7 +130,7 @@ func CheckShape(p Policy, l Layout) bool {
 	if len(p.References()) > 512 {
 		return false
 	}
-	if len(l.Bends) > 2048 {
+	if !l.validateFrames(objects) || len(l.Bends) > 2048 {
 		return false
 	}
 	for key, points := range l.Bends {
@@ -152,6 +160,19 @@ func Normalize(p Policy, available map[string]bool) (Policy, []Issue) {
 	issues := []Issue{}
 	report := func(obj, code string) { issues = append(issues, Issue{Object: obj, Code: code}) }
 	p.checkDefinitions(available, report)
+	sets := normalizeSets(&p, report)
+	p.DNS = slices.Clone(p.DNS)
+	for i, v := range p.DNS {
+		a, err := netip.ParseAddr(strings.TrimSpace(v))
+		if err != nil || a.Zone() != "" || a.Is4In6() || !a.IsGlobalUnicast() || a.Is6() && !p.IPv6 {
+			report("interface", "invalid_dns")
+			break
+		}
+		p.DNS[i] = a.String()
+	}
+	if len(p.DNS) > 0 {
+		p.Dedicated = true
+	}
 	check := func(object, id string) {
 		_, group := p.Group(id)
 		_, chain := p.Chain(id)
@@ -181,6 +202,16 @@ func Normalize(p Policy, available map[string]bool) (Policy, []Issue) {
 	prefixes := make([]netip.Prefix, len(p.Rules))
 	for i, r := range p.Rules {
 		check(r.ID, r.NodeID)
+		if setKind(r.Direction) {
+			if i <= lastBypass {
+				report(r.ID, "ingress_conflict")
+			}
+			if sets[r.Value].Kind != r.Direction {
+				report(r.ID, "invalid_set")
+			}
+			p.Rules[i].CIDR = ""
+			continue
+		}
 		if r.Direction != "source" && r.Direction != "destination" {
 			if i <= lastBypass {
 				report(r.ID, "ingress_conflict")
@@ -219,12 +250,8 @@ func Normalize(p Policy, available map[string]bool) (Policy, []Issue) {
 			continue
 		}
 		p.Rules[i].Value = ""
-		cidr := strings.TrimSpace(r.CIDR)
-		if !strings.Contains(cidr, "/") {
-			cidr += "/32"
-		}
-		prefix, err := netip.ParsePrefix(cidr)
-		if err != nil || !prefix.Addr().Is4() {
+		prefix, ok := network(r.CIDR, p.IPv6)
+		if !ok {
 			issues = append(issues, Issue{Object: r.ID, Code: "invalid_cidr"})
 			continue
 		}
@@ -245,7 +272,7 @@ func ProxyName(id string) string { return "tf-out-" + id }
 
 var labelPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 var keywordPattern = regexp.MustCompile(`^[a-z0-9_.-]{1,253}$`)
-var kinds = map[string]string{"source": "SRC-IP-CIDR", "destination": "IP-CIDR", "domain": "DOMAIN", "suffix": "DOMAIN-SUFFIX", "keyword": "DOMAIN-KEYWORD", "geoip": "RULE-SET"}
+var kinds = map[string]string{"ip-set": "RULE-SET", "source-set": "RULE-SET", "device": "RULE-SET", "domain-set": "RULE-SET", "source": "SRC-IP-CIDR", "destination": "IP-CIDR", "domain": "DOMAIN", "suffix": "DOMAIN-SUFFIX", "keyword": "DOMAIN-KEYWORD", "geoip": "RULE-SET"}
 
 // The ingress plan excludes Original before TUN. Reject an unexpected
 // packet reaching that branch. It must never become a DIRECT connection.
@@ -256,8 +283,12 @@ func (p Policy) Compile(resolve func(string) string, geoPrefix string) []string 
 		switch r.Direction {
 		case "source", "destination":
 			v, flags = r.CIDR, ",no-resolve"
-		case "geoip":
+		case "geoip", "ip-set":
 			v, flags = geoPrefix+r.Value, ",no-resolve"
+		case "device", "source-set":
+			v, flags = geoPrefix+r.Value, ",src,no-resolve"
+		case "domain-set":
+			v = geoPrefix + r.Value
 		}
 		rules = append(rules, kinds[r.Direction]+","+v+","+resolve(r.NodeID)+flags)
 	}

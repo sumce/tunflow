@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"slices"
@@ -38,7 +39,24 @@ func listenerFor(item Interface, p PolicyDocument) nativeListener {
 }
 
 type listeners map[string]nativeListener
+
+func (m *Manager) engineFor(id string) *sharedEngine {
+	if e := m.dedicated[id]; e != nil {
+		return e
+	}
+	return &m.shared
+}
+
+func (m *Manager) engines() []*sharedEngine {
+	all := []*sharedEngine{&m.shared}
+	for _, id := range slices.Sorted(maps.Keys(m.dedicated)) {
+		all = append(all, m.dedicated[id])
+	}
+	return all
+}
+
 type sharedEngine struct {
+	key             string
 	handle          EngineHandle
 	version, secret string
 	port            int
@@ -70,10 +88,14 @@ func policyProxy(kind string) bool {
 }
 
 func (m *Manager) sharedConfig(ctx context.Context, set listeners) ([]byte, error) {
+	return m.engineConfig(ctx, &m.shared, set)
+}
+func (m *Manager) engineConfig(ctx context.Context, e *sharedEngine, set listeners) ([]byte, error) {
+	var dns = map[string]any{"enable": false}
 	var inbound []map[string]any
 	var b outbounds
 	providers := map[string]any{}
-	sniff := false
+	sniff, ipv6, quic := false, false, false
 	sub := make(map[string][]string)
 
 	for _, id := range slices.Sorted(maps.Keys(set)) {
@@ -84,6 +106,28 @@ func (m *Manager) sharedConfig(ctx context.Context, set listeners) ([]byte, erro
 			"auto-route": false, "auto-detect-interface": false, "auto-redirect": false,
 			"inet4-address": []string{l.Address}, "mtu": 1500, "rule": rule,
 		})
+		if l.Policy.Dedicated && len(set) != 1 {
+			return nil, ErrInvalidPolicy
+		}
+		if len(l.Policy.DNS) > 0 {
+			if len(set) != 1 || !l.Policy.Dedicated {
+				return nil, ErrInvalidPolicy
+			}
+			dns = map[string]any{"enable": true, "ipv6": l.Policy.IPv6, "nameserver": l.Policy.DNS, "default-nameserver": l.Policy.DNS, "enhanced-mode": "redir-host"}
+			inbound[len(inbound)-1]["dns-hijack"] = []string{"any:53", "tcp://any:53"}
+		}
+		if l.Policy.IPv6 {
+			ipv6 = true
+			addr, err := netip.ParsePrefix(l.Address)
+			if err != nil {
+				return nil, ErrInvalidPolicy
+			}
+			ip := addr.Addr().As4()
+			inbound[len(inbound)-1]["inet6-address"] = []string{fmt.Sprintf("fd72:756e:%x:%x::1/126", ip[1], int(ip[2])*256+int(ip[3]))}
+		}
+		if l.Policy.UDP {
+			quic = true
+		}
 		available := map[string]bool{}
 		for _, nodeID := range l.Policy.References() {
 			available[nodeID] = true
@@ -97,9 +141,21 @@ func (m *Manager) sharedConfig(ctx context.Context, set listeners) ([]byte, erro
 			return nil, err
 		}
 		prefix := "tf-geo-" + id + "-"
+		for _, set := range normalized.Sets {
+			entries := set.Entries
+			behavior := "ipcidr"
+			if set.Kind == "domain-set" {
+				behavior = "domain"
+				entries = slices.Clone(entries)
+				for i := range entries {
+					entries[i] = "+." + entries[i]
+				}
+			}
+			providers[prefix+set.ID] = map[string]any{"type": "inline", "behavior": behavior, "payload": entries}
+		}
 		for _, r := range normalized.Rules {
 			switch r.Direction {
-			case "domain", "suffix", "keyword":
+			case "domain", "suffix", "keyword", "domain-set":
 				sniff = true
 			case "geoip":
 				if len(l.Geo[r.Value]) == 0 {
@@ -109,13 +165,16 @@ func (m *Manager) sharedConfig(ctx context.Context, set listeners) ([]byte, erro
 			}
 		}
 		sub[rule] = normalized.Compile(func(target string) string { return names[target] }, prefix)
+		if !l.Policy.UDP {
+			sub[rule] = append([]string{"NETWORK,UDP,REJECT"}, sub[rule]...)
+		}
 	}
 	cfg := map[string]any{
-		"mode": "rule", "ipv6": false, "log-level": "silent", "allow-lan": false,
-		"dns": map[string]any{"enable": false}, "proxies": b.proxies, "listeners": inbound,
+		"mode": "rule", "ipv6": ipv6, "log-level": "silent", "allow-lan": false,
+		"dns": dns, "proxies": b.proxies, "listeners": inbound,
 		"proxy-groups": b.groups, "profile": map[string]bool{"store-selected": false},
 		"sub-rules": sub, "rules": []string{"MATCH,REJECT"},
-		"external-controller": fmt.Sprintf("127.0.0.1:%d", m.shared.port), "secret": m.shared.secret,
+		"external-controller": fmt.Sprintf("127.0.0.1:%d", e.port), "secret": e.secret,
 	}
 	if len(providers) > 0 {
 		cfg["rule-providers"] = providers
@@ -127,11 +186,14 @@ func (m *Manager) sharedConfig(ctx context.Context, set listeners) ([]byte, erro
 				"TLS":  map[string]any{"ports": []int{443, 8443}, "override-destination": false},
 			}}
 	}
+	if sniff && quic {
+		cfg["sniffer"].(map[string]any)["sniff"].(map[string]any)["QUIC"] = map[string]any{"ports": []int{443, 8443}, "override-destination": false}
+	}
 	return yaml.Marshal(cfg)
 }
 
-func (m *Manager) prepareShared(ctx context.Context, version string) error {
-	if engineHandleAlive(m.shared.handle) {
+func (m *Manager) prepareShared(ctx context.Context, e *sharedEngine, version string) error {
+	if engineHandleAlive(e.handle) {
 		return nil
 	}
 	if version == "" {
@@ -155,7 +217,7 @@ func (m *Manager) prepareShared(ctx context.Context, version string) error {
 	if err != nil {
 		return err
 	}
-	m.shared.port, m.shared.secret, m.shared.version = port, secret, version
+	e.port, e.secret, e.version = port, secret, version
 	return nil
 }
 
@@ -199,8 +261,7 @@ func (m *Manager) checkStopped(ctx context.Context, l nativeListener) error {
 
 // The private file is only needed for static checking and initial process
 // startup. Hot reload uses the same bytes over the authenticated loopback API.
-func (m *Manager) loadShared(ctx context.Context, set listeners, previous listeners, touched *bool) error {
-	e := &m.shared
+func (m *Manager) loadShared(ctx context.Context, e *sharedEngine, set listeners, previous listeners, touched *bool) error {
 	if len(set) == 0 {
 		if e.handle != nil {
 			*touched = true
@@ -215,11 +276,11 @@ func (m *Manager) loadShared(ctx context.Context, set listeners, previous listen
 	if !ok {
 		return ErrNativeNotReady
 	}
-	data, err := m.sharedConfig(ctx, set)
+	data, err := m.engineConfig(ctx, e, set)
 	if err != nil {
 		return err
 	}
-	dir, binary := m.interfaceRuntimeDir("shared"), m.coreBinaryPath(e.version)
+	dir, binary := m.interfaceRuntimeDir("shared"+e.key), m.coreBinaryPath(e.version)
 	path, err := checkedCandidate(ctx, data, dir, binary)
 	if err != nil {
 		return err
@@ -246,7 +307,7 @@ func (m *Manager) loadShared(ctx context.Context, set listeners, previous listen
 		if err = waitForDelayAPI(ctx, e.handle, client, url, e.secret); err != nil {
 			return ErrNativeNotReady
 		}
-		go m.watchShared(e.handle)
+		go m.watchShared(e, e.handle)
 	} else {
 		body, err := json.Marshal(map[string]string{"payload": string(data)})
 		if err != nil {
@@ -282,7 +343,33 @@ func (m *Manager) loadShared(ctx context.Context, set listeners, previous listen
 // Preserve the complete old set until both the live swap and SQLite commit
 // succeed. A failed reload may already have changed several listeners.
 func (m *Manager) transitionLocked(ctx context.Context, item Interface, p PolicyDocument, on bool, commit func() error) error {
-	old := m.shared.listeners
+	e := m.engineFor(item.ID)
+	if on && p.Applied != nil {
+		dedicated := p.Applied.Dedicated
+		if (e != &m.shared) != dedicated {
+			if e.active(item.ID) {
+				return ErrIsolationChange
+			}
+			if dedicated {
+				if m.dedicated == nil {
+					m.dedicated = map[string]*sharedEngine{}
+				}
+				e = &sharedEngine{key: item.ID}
+				m.dedicated[item.ID] = e
+			} else {
+				delete(m.dedicated, item.ID)
+				e = &m.shared
+			}
+		}
+	}
+	if e != &m.shared {
+		defer func() {
+			if e.handle == nil && len(e.listeners) == 0 {
+				delete(m.dedicated, item.ID)
+			}
+		}()
+	}
+	old := e.listeners
 	next := maps.Clone(old)
 	if next == nil {
 		next = make(listeners)
@@ -291,7 +378,7 @@ func (m *Manager) transitionLocked(ctx context.Context, item Interface, p Policy
 		if p.Applied == nil {
 			return ErrInvalidPolicy
 		}
-		if err := m.prepareShared(ctx, item.CoreVersion); err != nil {
+		if err := m.prepareShared(ctx, e, item.CoreVersion); err != nil {
 			return err
 		}
 		next[item.ID] = listenerFor(item, p)
@@ -299,7 +386,7 @@ func (m *Manager) transitionLocked(ctx context.Context, item Interface, p Policy
 			// Probe the full changed path while the old listeners still serve.
 			for _, target := range p.Applied.ChangedTargets(prior.Policy) {
 				probe, cancel := context.WithTimeout(ctx, exitPreflightTimeout)
-				err := m.probePath(probe, m.coreBinaryPath(m.shared.version), item.ID, *p.Applied, target)
+				err := m.probePath(probe, m.coreBinaryPath(e.version), item.ID, *p.Applied, target)
 				cancel()
 				if err != nil {
 					return ErrExitUnavailable
@@ -313,7 +400,7 @@ func (m *Manager) transitionLocked(ctx context.Context, item Interface, p Policy
 		delete(next, item.ID)
 	}
 	var touched bool
-	err := m.loadShared(ctx, next, old, &touched)
+	err := m.loadShared(ctx, e, next, old, &touched)
 	if err != nil && !touched {
 		return err
 	}
@@ -321,13 +408,13 @@ func (m *Manager) transitionLocked(ctx context.Context, item Interface, p Policy
 		err = commit()
 	}
 	if err == nil {
-		m.shared.listeners = next
+		e.listeners = next
 		return nil
 	}
 	rollback, cancel := context.WithTimeout(context.Background(), rollbackOperationTimeout)
 	defer cancel()
-	if restoreErr := m.loadShared(rollback, old, old, &touched); restoreErr != nil {
-		m.failSharedLocked("rollback failed")
+	if restoreErr := m.loadShared(rollback, e, old, old, &touched); restoreErr != nil {
+		m.failSharedLocked(e, "rollback failed")
 		return ErrRollbackFailed
 	}
 	if _, wasLive := old[item.ID]; wasLive {
@@ -336,17 +423,20 @@ func (m *Manager) transitionLocked(ctx context.Context, item Interface, p Policy
 	return err
 }
 
-func (m *Manager) failSharedLocked(reason string) {
+func (m *Manager) failSharedLocked(e *sharedEngine, reason string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if m.shared.handle != nil {
-		_ = m.backend.StopEngine(ctx, m.shared.handle)
+	if e.handle != nil {
+		_ = m.backend.StopEngine(ctx, e.handle)
 	}
-	m.shared = sharedEngine{}
-	_, _ = m.db.ExecContext(ctx, `UPDATE interfaces SET state='error',last_error=? WHERE exit_mode='policy' AND state='running'`, reason)
+	for id := range e.listeners {
+		_, _ = m.db.ExecContext(ctx, `UPDATE interfaces SET state='error',last_error=? WHERE id=? AND state='running'`, reason, id)
+	}
+	*e = sharedEngine{key: e.key}
+
 }
 
-func (m *Manager) watchShared(handle EngineHandle) {
+func (m *Manager) watchShared(e *sharedEngine, handle EngineHandle) {
 	ticker := time.NewTicker(max(5*time.Second, m.policyCheckInterval))
 	defer ticker.Stop()
 	for {
@@ -355,17 +445,17 @@ func (m *Manager) watchShared(handle EngineHandle) {
 		case <-ticker.C:
 		}
 		m.mu.Lock()
-		if m.shared.handle != handle || m.shutdown {
+		if e.handle != handle || m.shutdown {
 			m.mu.Unlock()
 			return
 		}
 		if !engineHandleAlive(handle) {
-			m.failSharedLocked("shared engine exited")
+			m.failSharedLocked(e, "shared engine exited")
 			m.mu.Unlock()
 			return
 		}
 		platform := m.backend.(nativePlatform)
-		for id, l := range m.shared.listeners {
+		for id, l := range e.listeners {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			tun, logical := platform.nativeStatus(ctx, l)
 			ready := tun && logical
@@ -391,7 +481,7 @@ func (m *Manager) setNativeLocked(ctx context.Context, item Interface, on, resta
 	if err != nil {
 		return Interface{}, err
 	}
-	if on && !restart && m.shared.active(item.ID) && item.State == StateRunning {
+	if on && !restart && m.engineFor(item.ID).active(item.ID) && item.State == StateRunning {
 		item.LogicalName, item.Revision = p.LogicalName, p.Revision
 		if p.Applied != nil {
 			item.RuleCount = len(p.Applied.Rules)
@@ -411,7 +501,7 @@ func (m *Manager) setNativeLocked(ctx context.Context, item Interface, on, resta
 	}
 	commit := func() error {
 		if on {
-			item.State, item.CoreVersion = StateRunning, m.shared.version
+			item.State, item.CoreVersion = StateRunning, m.engineFor(item.ID).version
 		}
 		tx, err := m.db.BeginTx(op, nil)
 		if err != nil {
@@ -427,7 +517,7 @@ func (m *Manager) setNativeLocked(ctx context.Context, item Interface, on, resta
 		return tx.Commit()
 	}
 	err = m.transitionLocked(op, item, p, on, commit)
-	if err != nil && !m.shared.active(item.ID) {
+	if err != nil && !m.engineFor(item.ID).active(item.ID) {
 		failure, done := context.WithTimeout(context.Background(), 5*time.Second)
 		defer done()
 		_, _ = m.db.ExecContext(failure, `UPDATE interfaces SET state='error',last_error='native interface unavailable' WHERE id=?`, item.ID)
@@ -469,7 +559,7 @@ func (m *Manager) nativeDiagnosticsLocked(ctx context.Context, item Interface) (
 		return Diagnostics{}, err
 	}
 	d := Diagnostics{InterfaceID: item.ID, State: item.State, Overall: DiagnosticOverallHealthy, CheckedAt: m.now().UTC()}
-	live := m.shared.active(item.ID)
+	live := m.engineFor(item.ID).active(item.ID)
 	var tun, logical bool
 	if platform, ok := m.backend.(nativePlatform); ok {
 		tun, logical = platform.nativeStatus(ctx, listenerFor(item, p))

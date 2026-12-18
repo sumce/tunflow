@@ -12,6 +12,7 @@ import (
 	"github.com/sumce/tunflow/internal/routing"
 )
 
+var ErrIsolationChange = errors.New("stop interface before changing engine isolation")
 var ErrStalePolicy = errors.New("interface: draft changed")
 var ErrInvalidPolicy = errors.New("interface: policy validation failed")
 
@@ -108,7 +109,7 @@ func (m *Manager) policyLocked(ctx context.Context, id string) (PolicyDocument, 
 	if json.Unmarshal([]byte(geo), &p.Geo) != nil || json.Unmarshal([]byte(applied), &p.Applied) != nil || json.Unmarshal([]byte(draft), &p.Draft) != nil || json.Unmarshal([]byte(layout), &p.Layout) != nil {
 		return p, ErrBackend
 	}
-	if state == StateRunning && m.shared.active(id) {
+	if state == StateRunning && m.engineFor(id).active(id) {
 		p.RunningRevision = p.Revision
 	}
 	return p, nil
@@ -282,7 +283,7 @@ func (m *Manager) ApplyPolicy(ctx context.Context, id string, version int64) (Po
 	if err != nil {
 		return p, err
 	}
-	if p.Enabled && (!m.shared.active(id) || item.State != StateRunning) {
+	if p.Enabled && (!m.engineFor(id).active(id) || item.State != StateRunning) {
 		return p, ErrNativeNotReady
 	}
 	op, cancel := detachedOperationContext(ctx, switchOperationTimeout)

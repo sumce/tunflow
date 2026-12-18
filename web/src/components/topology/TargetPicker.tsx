@@ -63,6 +63,21 @@ export function TargetPicker({ policy, library, published, picker, close, select
   const { source, hop, anchor } = picker
   const nodesOnly = source.startsWith('replace/') || source.startsWith('member/')
   const hopOnly = hop !== undefined
+  const current = policy.chains?.find((c) => c.id === source.replace('insert/', ''))
+  const members = (id: string) => policy.groups?.find((g) => g.id === id)?.members ?? [id]
+  const used = new Set(
+    current?.hops.filter((_, i) => i !== hop || source.startsWith('insert/')).flatMap(members),
+  )
+  const compatible = (id: string) => {
+    if (source.startsWith('member/'))
+      return !policy.groups?.find((g) => g.id === source.slice(7))?.members.includes(id)
+    if (!hopOnly) return true
+    return members(id).every(
+      (x) =>
+        !used.has(x) &&
+        (!hop || !['hysteria2', 'tuic'].includes(library.find((n) => n.id === x)?.type ?? '')),
+    )
+  }
   const selected = hopOnly
     ? policy.chains?.find((c) => c.id === source)?.hops[hop]
     : source === 'default' || source === 'interface'
@@ -95,7 +110,7 @@ export function TargetPicker({ policy, library, published, picker, close, select
           node: false,
         }))),
     ...library.map((n) => ({ id: n.id, Icon: Globe2, detail: origin(n, t), node: true })),
-  ].filter((o) => (!nodesOnly || o.node) && matches(name(o.id), o.detail))
+  ].filter((o) => compatible(o.id) && (!nodesOnly || o.node) && matches(name(o.id), o.detail))
   const imports = nodesOnly
     ? []
     : published?.filter(

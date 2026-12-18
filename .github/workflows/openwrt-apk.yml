@@ -1,6 +1,6 @@
 name: OpenWrt APK
 
-# Builds the real OpenWrt 25.12.6 x86_64 package with the official SDK and
+# Builds the real OpenWrt 25.12.6 x86_64 and ARM64 packages with the official SDK and
 # publishes it as a workflow artifact. It does not create a GitHub Release.
 on:
   workflow_dispatch:
@@ -32,11 +32,23 @@ concurrency:
 
 jobs:
   build-apk:
-    name: OpenWrt SDK x86_64 APK
+    name: OpenWrt SDK ${{ matrix.arch }} APK
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            sdk: x86/64/openwrt-sdk-25.12.6-x86-64
+            sha256: 1864152619092e781fa36a401960c8e9ae42d6a364c44ee5f0b197ca5f3c0fcc
+            machine: Advanced Micro Devices X86-64
+          - arch: aarch64_generic
+            sdk: armsr/armv8/openwrt-sdk-25.12.6-armsr-armv8
+            sha256: cbf3343bc3d6dc6180fc84077b966c13596a79904adaadbfe68409d563b0b596
+            machine: AArch64
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      SDK_URL: https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/openwrt-sdk-25.12.6-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+      SDK_URL: https://downloads.openwrt.org/releases/25.12.6/targets/${{ matrix.sdk }}_gcc-14.3.0_musl.Linux-x86_64.tar.zst
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -74,6 +86,7 @@ jobs:
       - name: Download and extract official OpenWrt SDK
         run: |
           curl -fL --retry 3 -o /tmp/openwrt-sdk.tar.zst "$SDK_URL"
+          echo "${{ matrix.sha256 }}  /tmp/openwrt-sdk.tar.zst" | sha256sum -c -
           mkdir -p /tmp/openwrt-sdk
           tar --zstd -xf /tmp/openwrt-sdk.tar.zst -C /tmp/openwrt-sdk --strip-components=1
 
@@ -86,7 +99,12 @@ jobs:
           make package/tunflow/compile V=s -j"$(nproc)" USE_SOURCE_DIR="$GITHUB_WORKSPACE"
           test -x "$GITHUB_WORKSPACE/tunflow"
           version=$(sed -n 's/^TUNFLOW_VERSION:=//p' "$GITHUB_WORKSPACE/openwrt/Makefile")
-          "$GITHUB_WORKSPACE/tunflow" -h 2>&1 | grep -F "TunFlow controller ${version}"
+          readelf -h "$GITHUB_WORKSPACE/tunflow" | grep -F "${{ matrix.machine }}"
+          if [ "${{ matrix.arch }}" = x86_64 ]; then
+            "$GITHUB_WORKSPACE/tunflow" -h 2>&1 | grep -F "TunFlow controller ${version}"
+          else
+            go version -m "$GITHUB_WORKSPACE/tunflow" | grep -F GOARCH=arm64
+          fi
 
       - name: Collect APK and checksums
         run: |
@@ -101,7 +119,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v7
         with:
-          name: tunflow-openwrt-x86_64-apk
+          name: tunflow-openwrt-${{ matrix.arch }}-apk
           path: dist/
           if-no-files-found: error
           retention-days: 30

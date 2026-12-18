@@ -64,10 +64,11 @@ type Manager struct {
 	logger              *slog.Logger
 	policyCheckInterval time.Duration
 
-	mu       sync.Mutex
-	runtime  map[string]*runtimeInstance
-	shared   sharedEngine
-	shutdown bool
+	mu        sync.Mutex
+	runtime   map[string]*runtimeInstance
+	shared    sharedEngine
+	dedicated map[string]*sharedEngine
+	shutdown  bool
 }
 
 type runtimeInstance struct {
@@ -211,7 +212,7 @@ func (m *Manager) decorateNodeNames(ctx context.Context, items []Interface) erro
 			if p.Applied != nil {
 				items[i].RuleCount = len(p.Applied.Rules)
 			}
-			if items[i].State == StateRunning && !m.shared.active(items[i].ID) {
+			if items[i].State == StateRunning && !m.engineFor(items[i].ID).active(items[i].ID) {
 				items[i].State = StateError
 			}
 		}
@@ -851,6 +852,14 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 	defer m.mu.Unlock()
 	m.shutdown = true
 	var errs []error
+	for _, e := range m.dedicated {
+		if e.handle != nil {
+			if err := m.backend.StopEngine(ctx, e.handle); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	m.dedicated = nil
 	if m.shared.handle != nil {
 		if err := m.backend.StopEngine(ctx, m.shared.handle); err != nil {
 			errs = append(errs, err)
@@ -992,6 +1001,13 @@ func (m *Manager) runtimeStatusLocked(ready bool, version string) RuntimeStatus 
 		status.Running = true
 		status.RunningVersion = m.shared.version
 		status.RunningInterfaces = len(m.shared.listeners)
+	}
+	for _, e := range m.dedicated {
+		if engineHandleAlive(e.handle) && len(e.listeners) > 0 {
+			status.Running = true
+			status.RunningVersion = e.version
+			status.RunningInterfaces += len(e.listeners)
+		}
 	}
 	for _, inst := range m.runtime {
 		if inst.stopping || !engineHandleAlive(inst.handle) {

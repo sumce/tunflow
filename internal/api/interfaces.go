@@ -302,6 +302,8 @@ func (h *handler) handlePrepareRuntime(w http.ResponseWriter, r *http.Request) {
 
 func writeInterfaceError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, iface.ErrIsolationChange):
+		writeJSON(w, 409, ErrorResponse{Error: "isolation_change", Message: "stop the interface before changing engine mode"})
 	case errors.Is(err, iface.ErrStalePolicy):
 		writeJSON(w, 409, ErrorResponse{Error: "stale_policy", Message: "the saved draft has changed"})
 	case errors.Is(err, iface.ErrNativeNotReady):

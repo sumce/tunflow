@@ -77,3 +77,38 @@ func TestWaypointsAreBounded(t *testing.T) {
 		t.Fatal("point out of range")
 	}
 }
+
+func TestSetPolicy(t *testing.T) {
+	p := Policy{Name: "test", DefaultNodeID: Reject, IPv6: true}
+	for i, kind := range []string{"ip-set", "source-set", "device", "domain-set"} {
+		s := MatchSet{ID: "set:" + kind, Name: "Lab", Kind: kind, Entries: []string{[]string{"2001:db8::1", "192.0.2.32/24", "192.0.2.10", "Media.Example.invalid."}[i]}}
+		p.Sets = append(p.Sets, s)
+		p.Rules = append(p.Rules, Rule{ID: "rule" + kind, Direction: kind, Value: s.ID, NodeID: Reject})
+	}
+	n, issues := Normalize(p, nil)
+	if !Valid(issues) || !CheckShape(p, Layout{}) {
+		t.Fatal(issues)
+	}
+	if n.Sets[0].Entries[0] != "2001:db8::1/128" || n.Sets[3].Entries[0] != "media.example.invalid" || p.Sets[3].Entries[0] != "Media.Example.invalid." {
+		t.Fatal("normalization must not mutate drafts")
+	}
+	got := n.Compile(func(string) string { return "REJECT" }, "lab-")
+	if got[2] != "RULE-SET,lab-set:device,REJECT,src,no-resolve" || got[3] != "RULE-SET,lab-set:domain-set,REJECT" {
+		t.Fatal(got)
+	}
+	if n.SameRoutes(p) {
+		t.Fatal("changed set not applied")
+	}
+	for i, bad := range []string{"2001:db8::1%zone", "bad", "192.0.2.0/24", "example.invalid,DIRECT"} {
+		original := p.Sets[i].Entries[0]
+		p.Sets[i].Entries[0] = bad
+		if _, issues := Normalize(p, nil); Valid(issues) {
+			t.Fatal(bad)
+		}
+		p.Sets[i].Entries[0] = original
+	}
+	p.IPv6 = false
+	if _, issues := Normalize(p, nil); Valid(issues) {
+		t.Fatal("ipv6 requires explicit opt in")
+	}
+}

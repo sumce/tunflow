@@ -72,18 +72,18 @@ func readAdapters(body io.Reader) (map[string]adapterState, error) {
 // Only project known names back to IDs. Do not expose the controller
 // response, URLs, credentials or active connections to the browser.
 func (m *Manager) groupStatus(ctx context.Context, id string, p routing.Policy) []GroupStatus {
-	if len(p.Groups) == 0 || !m.shared.active(id) {
+	if len(p.Groups) == 0 || !m.engineFor(id).active(id) {
 		return nil
 	}
 	var b outbounds
 	if _, err := b.add(ctx, m, id, p, p.Targets()); err != nil || len(b.observations) == 0 {
 		return nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/proxies", m.shared.port), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/proxies", m.engineFor(id).port), nil)
 	if err != nil {
 		return nil
 	}
-	req.Header.Set("Authorization", "Bearer "+m.shared.secret)
+	req.Header.Set("Authorization", "Bearer "+m.engineFor(id).secret)
 	tr := &http.Transport{Proxy: nil}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: 1500 * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -180,9 +180,11 @@ func (m *Manager) TraceRoute(ctx context.Context, id string, s RouteSample) (Rou
 	if route == routing.Original {
 		result.Expected = "original"
 		result.Match = true
-		for _, l := range m.shared.listeners {
-			if l.Device == device {
-				result.Match = false
+		for _, engine := range m.engines() {
+			for _, l := range engine.listeners {
+				if l.Device == device {
+					result.Match = false
+				}
 			}
 		}
 	}

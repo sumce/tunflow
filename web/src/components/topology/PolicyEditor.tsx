@@ -59,6 +59,7 @@ const errorCodes = [
   'stale_policy',
   'native_not_ready',
   'invalid_policy',
+  'isolation_change',
   'invalid_request',
   'interface_exists',
   'exit_unavailable',
@@ -273,25 +274,50 @@ export function PolicyEditor({ item, items, library, choose, create, reload }: P
       ...next.rules.map((r) => r.id),
       ...targets(next),
       ...nextLayout.nodes,
+      ...(nextLayout.frames ?? []).map((f) => f.id),
       ...(next.groups ?? []).flatMap((g) => [g.id, ...g.members]),
       ...(next.chains ?? []).flatMap((c) => [c.id, ...c.hops]),
     ])
     const positions = Object.fromEntries(
       Object.entries(nextLayout.positions).filter(([id]) => keys.has(id)),
     )
-    setDoc({ ...doc, draft: next, layout: { ...nextLayout, positions }, issues: [] })
+    const frames = nextLayout.frames
+      ?.map((f) => ({
+        ...f,
+        items: f.items.filter((x) => keys.has(x)),
+        input: keys.has(f.input) ? f.input : '',
+        output: keys.has(f.output) ? f.output : '',
+      }))
+      .filter((f) => f.items.length)
+    setDoc({ ...doc, draft: next, layout: { ...nextLayout, frames, positions }, issues: [] })
     setMessage('')
     setDirty(true)
   }
   function assign(base: Policy, source: string, target: string, hop?: number, point?: Point) {
-    const next =
-      hop !== undefined
+    const member = source.startsWith('member/')
+    const insert = source.startsWith('insert/')
+    if (member || insert) source = source.slice(7)
+    const next = member
+      ? {
+          ...base,
+          groups: base.groups?.map((g) =>
+            g.id === source
+              ? {
+                  ...g,
+                  members: [...new Set([...g.members, target])],
+                  selected: g.mode === 'select' ? g.selected || target : undefined,
+                }
+              : g,
+          ),
+        }
+      : hop !== undefined
         ? {
             ...base,
             chains: base.chains?.map((c) => {
               if (c.id !== source) return c
               const hops = c.hops.slice()
-              hops[hop] = target
+              if (insert) hops.splice(hop, 0, target)
+              else hops[hop] = target
               return { ...c, hops }
             }),
           }
@@ -362,7 +388,9 @@ export function PolicyEditor({ item, items, library, choose, create, reload }: P
     inspect(point ? '' : 'library')
   }
   const removeMany = (ids: string[], replace = false) => {
-    const chosen = ids.filter((x) => x !== 'interface' && x !== 'default' && x !== 'library')
+    const chosen = ids.filter(
+      (x) => !x.startsWith('frame:') && x !== 'interface' && x !== 'default' && x !== 'library',
+    )
     if (!chosen.length) return
     const refs = references(draft, chosen, t('canvas.default'))
     if (refs.length && !window.confirm(t('canvas.affected') + '\n' + refs.join(' · '))) return
@@ -382,8 +410,11 @@ export function PolicyEditor({ item, items, library, choose, create, reload }: P
       { ...draft, rules: [...draft.rules, { id: key, direction, cidr: '', nodeId: '' }] },
       point ? { ...layout, positions: { ...layout.positions, [key]: point } } : layout,
     )
-    inspect('')
-    focusRule(key)
+    if (direction.includes('-set') || direction === 'device') inspect(key)
+    else {
+      inspect('')
+      focusRule(key)
+    }
   }
   const submit = (action: 'save' | 'validate' | 'apply') => {
     void run(action === 'validate' ? 'checking' : 'saving', async () => {
@@ -431,7 +462,7 @@ export function PolicyEditor({ item, items, library, choose, create, reload }: P
         ...(await policyRequest(id, 'save', {
           ...doc,
           draft: next,
-          layout: { ...layout, nodes, positions },
+          layout: { ...layout, nodes, positions, frames: undefined, bends: undefined },
         })),
         published: doc.published,
         groupStatus: doc.groupStatus,
@@ -454,12 +485,25 @@ export function PolicyEditor({ item, items, library, choose, create, reload }: P
       await reload()
     })
   const changes: string[] = []
+  if (
+    !!draft.dedicated !== !!applied?.dedicated ||
+    JSON.stringify(draft.dns) !== JSON.stringify(applied?.dns)
+  )
+    changes.push(t('canvas.dedicated') + ' · DNS')
+  if (!!draft.ipv6 !== !!applied?.ipv6 || !!draft.udp !== !!applied?.udp)
+    changes.push(t('canvas.protocols'))
+  if (JSON.stringify(draft.sets) !== JSON.stringify(applied?.sets))
+    changes.push(
+      t('canvas.setEntries') +
+        ' · ' +
+        (draft.sets ?? []).map((s) => s.name + ' (' + s.entries.length + ')').join(', '),
+    )
   if (draft.name !== applied?.name) changes.push(draft.name)
   draft.rules.forEach((r, i) => {
     const old = applied?.rules.find((x) => x.id === r.id)
     if (JSON.stringify(old) !== JSON.stringify(r) || applied?.rules[i]?.id !== r.id)
       changes.push(
-        `${i + 1} · ${t(`canvas.${r.direction}`)} ${condition(r)} · ${old ? oldName(old.nodeId) + ' → ' : ''}${exitName(r.nodeId)}`,
+        `${i + 1} · ${t(r.direction === 'device' ? 'canvas.deviceSet' : `canvas.${r.direction}`)} ${condition(r)} · ${old ? oldName(old.nodeId) + ' → ' : ''}${exitName(r.nodeId)}`,
       )
   })
   for (const prev of applied?.rules ?? [])

@@ -1249,3 +1249,71 @@
     width: 44px;
   }
 }
+.tf-flow {
+  --tf-member: light-dark(#7052aa, #b9a5ed);
+}
+.tf-flow .tf-block .tf-member {
+  border-radius: 3px;
+  border-color: var(--tf-member);
+}
+.tf-flow .tf-block [data-handleid='miss'] {
+  border-color: var(--wire);
+  width: 9px;
+  height: 9px;
+}
+.tf-block small.tf-miss {
+  position: absolute;
+  bottom: -23px;
+  left: 54%;
+  font-size: 11px;
+  color: var(--muted);
+}
+.tf-insert {
+  cursor: pointer;
+  pointer-events: all;
+  fill: var(--surface);
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.tf-fields textarea {
+  display: block;
+  width: 100%;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.tf-fields input[type='checkbox'] {
+  width: 18px;
+  height: 18px;
+  vertical-align: middle;
+  margin-right: 8px;
+}
+.tf-flow .tf-block.frame {
+  border: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--surface) 94%, var(--accent));
+}
+.tf-frame-dialog {
+  width: min(94vw, 390px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+}
+.tf-frame-dialog input,
+.tf-frame-dialog select {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 10px;
+}
+.tf-frame-dialog h2 {
+  font-size: 16px;
+  font-weight: 600;
+}
+.tf-frame-dialog label {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 12px;
+}

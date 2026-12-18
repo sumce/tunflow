@@ -12,6 +12,7 @@
 <p align="center">
   <a href="docs/getting-started.md">试用指南</a> ·
   <a href="docs/canvas.md">画布编排</a> ·
+  <a href="docs/canvas-interactions.md">画布交互设计</a> ·
   <a href="docs/roadmap.md">路线图</a> ·
   <a href="docs/README.md">全部文档</a> ·
   <a href="LICENSE">MIT</a>

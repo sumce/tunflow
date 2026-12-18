@@ -10,6 +10,7 @@
 | 想了解的问题 | 从这里开始 |
 | --- | --- |
 | 同一接口中怎样让不同设备走不同节点？ | [画布编排与最小验收](canvas.md) |
+| 右键删除会影响哪些连接？端口如何吸附？子图怎样复用？ | [画布交互设计与验收用例](canvas-interactions.md) |
 | 为什么创建接口不应要求测试设备，谁选择 LAN 出口？ | [ADR-0005 画布与 OpenWrt 分工](adr/0005-canvas-and-openwrt.md) |
 | 编辑器的布局、主题和移动端如何处理？ | [界面设计规范](../DESIGN.md) |
 | 先交付什么，哪些能力还在规划？ | [路线图](roadmap.md) |
@@ -40,3 +41,5 @@
 | [Spike 002](spikes/002-m0-baseline-smoke.md) | Controller、内嵌 WebUI 和单二进制启动 |
 | [Spike 003](spikes/003-core-download-smoke.md) | 内核下载、校验、取消和中断恢复 |
 | [Spike 004](spikes/004-interface-switch.md) | OpenWrt 虚拟机中切换出口、重启与流量保护 |
+| [Spike 005](spikes/005-canvas.md) | 画布改接、原生多接口转发与失败回滚 |
+| [Spike 006](spikes/006-canvas-paths.md) | 代理组、链式出口、域名分流与拖动稳定性 |

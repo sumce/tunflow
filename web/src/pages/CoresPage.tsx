@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { Cpu, LoaderCircle, Search } from 'lucide-react'
 import { useState } from 'react'
 import { DownloadTasks } from '../components/cores/DownloadTasks'
@@ -71,6 +72,7 @@ export function CoresPage() {
         title={t('nav.cores')}
         description={t('cores.description')}
       />
+      <Link className="focus-ring inline-flex text-sm font-medium text-accent hover:underline" to="/settings">{t('canvas.ops')} →</Link>
 
       <Panel className="px-4 sm:px-6">
         <div className="flex items-center justify-between gap-3 border-b border-border/70 py-5">

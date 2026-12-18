@@ -10,6 +10,7 @@ import {
   Sun,
   type LucideIcon,
 } from 'lucide-react'
+import { OperationsPanel } from '../components/OperationsPanel'
 import type { ReactNode } from 'react'
 import { Badge } from '../components/ui/Badge'
 import { IconTile } from '../components/ui/IconTile'
@@ -153,6 +154,7 @@ export function SettingsPage() {
         description={t('settings.description')}
       />
 
+      <OperationsPanel />
       <div className="grid gap-6 lg:grid-cols-2">
         <Panel className="p-5 sm:p-6">
           <div className="flex items-start gap-3">

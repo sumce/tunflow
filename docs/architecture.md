@@ -108,7 +108,7 @@ React、TypeScript 和 Vite 构建 WebUI，使用 Tailwind CSS、Radix UI、Luci
 
 详细设计见 [ADR-0003](adr/0003-core-updates.md)。TunFlow 自身的发行包升级不在该子系统范围内，仍由 OpenWrt 包管理或人工升级完成。
 
-> **实现状态（2026-12-18，alpha.2）**：已实现固定官方源的稳定版发布解析、按架构选择资产、压缩包下载到私有暂存目录、大小与 SHA-256 校验、gzip CRC/长度流式校验、下载任务进度/取消/重启恢复与已校验工件清单（SQLite 追加迁移保存任务/工件元数据，压缩包不存数据库）。单接口运行时会把已验证归档提取到私有运行目录、执行 `mihomo -v` 验证并启动 Mihomo；**未实现**自动更新策略、版本激活/切换/回滚与对应的 Engine 更新事务。详见 [Spike 003](spikes/003-core-download-smoke.md) 与 [测试说明](../tests/README.md)。
+> **2026-12-18，r10**　下载服务在官方稳定版元数据与 SHA-256 校验后保留压缩归档。激活会校验本机架构并对所有运行中的原生引擎做静态检查，再逐一重启、核对 TUN 和 netifd，最后事务提交选择与上一版本。失败按逆序恢复。见[运维说明](operations.md)。
 
 ### 网络适配
 
@@ -150,7 +150,7 @@ SQLite 使用 `modernc.org/sqlite` 驱动。已存储的订阅和节点信息由
 ## 6. 安全模型
 
 - Controller API 默认只绑定本机回环地址。
-- alpha.2 尚无认证，使用 SSH 端口转发。提供远程管理入口前，需要完成认证、授权、CSRF 与跨域保护。
+- OpenWrt procd 以 -auth 启动，admin 可写，viewer 只读。仅允许回环监听，通过 SSH 转发使用。写请求仍检查来源。
 - 运行 TUN 和防火墙需要 root 权限，因此 API 不得默认暴露给 LAN 或 WAN。
 - 密钥只出现在受保护的文件/存储中，日志和 API 响应必须脱敏。
 - 禁止通过 shell 拼接执行外部命令；运行内核和探测程序都直接传参。
@@ -160,7 +160,7 @@ SQLite 使用 `modernc.org/sqlite` 驱动。已存储的订阅和节点信息由
 
 - 当前 x86_64 APK 使用 procd 管理服务，`/etc/config/tunflow` 保存服务配置，SQLite 保存业务配置。打包与卸载约定见 [OpenWrt 说明](../openwrt/README.md)。
 - 原生模式需接入 netifd 和 ubus。即使逻辑接口可见，具体 LAN 的流量仍要由用户在 OpenWrt 上明确引入。不得改写无关网络配置或已有防火墙规则。
-- 当前支持范围为指定来源的 IPv4 TCP。UDP、IPv6 和 DNS 保持原路径。新模式应提供明确的 OpenWrt 引流示例，并在隔离环境验证后再写入试用指南。
+- 兼容模式仅接管指定来源的 IPv4 TCP。原生接口可选 UDP、IPv6 和独立 DNS，外部引流归 OpenWrt 管理。
 
 ## 8. 已验证与待验证
 

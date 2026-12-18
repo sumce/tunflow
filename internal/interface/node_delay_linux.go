@@ -58,6 +58,9 @@ func (linuxDelayBackend) ProbeNode(ctx context.Context, spec DelaySpec) (int, er
 	if err := waitForAdapter(ctx, client, baseURL, spec); err != nil {
 		return 0, err
 	}
+	if spec.Exit != nil {
+		return resolveExit(ctx, spec)
+	}
 	return probeTargets(ctx, client, baseURL, spec)
 }
 

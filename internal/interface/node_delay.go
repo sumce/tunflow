@@ -219,6 +219,11 @@ func writeDelayConfig(spec DelaySpec, node subscription.Node) error {
 		},
 		"rules": []any{"MATCH," + spec.ProxyGroup},
 	}
+	if spec.Exit != nil {
+		config["port"] = spec.ExitPort
+		config["bind-address"] = "127.0.0.1"
+		config["authentication"] = []string{"probe:" + spec.Secret}
+	}
 	encoded, err := yaml.Marshal(config)
 	if err != nil {
 		return fmt.Errorf("%w: encode probe config: %v", subscription.ErrDelayFailed, err)

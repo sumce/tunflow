@@ -20,11 +20,13 @@ import (
 
 	"github.com/sumce/tunflow/internal/api"
 	"github.com/sumce/tunflow/internal/core"
+	"github.com/sumce/tunflow/internal/operations"
 	"github.com/sumce/tunflow/internal/webui"
 )
 
 // Options configures a Server.
 type Options struct {
+	Operations *operations.Service
 	// Version is the controller version reported by the API. An empty value
 	// falls back to api.DefaultVersion.
 	Version string
@@ -103,6 +105,7 @@ func New(opts Options) (*Server, error) {
 		Interfaces:    opts.Interfaces,
 		Subscriptions: opts.Subscriptions,
 		Nodes:         opts.Nodes,
+		Operations:    opts.Operations,
 	})
 
 	// Everything outside /api belongs to the WebUI, including the SPA

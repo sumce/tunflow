@@ -4,7 +4,10 @@ info:
   version: 0.1.0-alpha.2
   summary: TunFlow Controller API
   description: |
-    Initial TunFlow Controller contract for the development baseline.
+    Packaged OpenWrt builds require Basic authentication over an SSH
+    loopback forward. Admin can write, viewer is read-only. Standalone
+    development builds enable authentication with -auth. An unauthorized
+    request returns 401 with a WWW-Authenticate challenge before routing.
 
     The API is versioned under `/api/v1` and is served on the local loopback
     interface by default. Cross-origin writes are rejected. Interface policy drafts,
@@ -35,7 +38,138 @@ tags:
 # Authentication is not part of the development baseline. The API binds to
 # loopback by default and must not be exposed to untrusted networks.
 security: []
+security:
+  - LocalAccount: []
 paths:
+  /api/v1/operations:
+    get:
+      tags: [System]
+      operationId: getOperations
+      summary: Read opt-in schedules, last release check and active engines
+      responses:
+        '200':
+          description: Local schedule state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Operations' }
+    put:
+      tags: [System]
+      operationId: replaceSchedules
+      summary: Replace schedules for all HTTPS sources and stable core updates
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Schedules' }
+      responses:
+        '200':
+          description: Persisted schedule
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Operations' }
+        '400': { description: Invalid source or interval }
+        '403': { description: Same-origin admin required }
+  /api/v1/core/activate:
+    post:
+      tags: [Core]
+      operationId: activateCore
+      summary: Activate a locally verified core or restore the previous version
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [version]
+                  properties:
+                    version: { type: string, pattern: '^v[0-9]+[.][0-9]+[.][0-9]+$' }
+                - type: object
+                  additionalProperties: false
+                  required: [rollback]
+                  properties:
+                    rollback: { const: true }
+      responses:
+        '200':
+          description: All affected engines restarted and version committed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Operations' }
+        '400': { description: Choose either a version or rollback }
+        '403': { description: Same-origin admin required }
+        '409': { description: Candidate rejected, legacy engine active or previous version restored }
+        '500': { description: Internal failure or rollback_failed }
+  /api/v1/nodes/{id}/exit:
+    post:
+      tags: [Nodes]
+      operationId: probeNodeExit
+      summary: Query ipwho.is over HTTPS through one chosen node on explicit request
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
+      responses:
+        '200':
+          description: Estimated location and HTTPS elapsed time
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ip, country, region, elapsedMs]
+                properties:
+                  ip: { type: string }
+                  country: { type: string }
+                  region: { type: string }
+                  elapsedMs: { type: integer, minimum: 0 }
+        '400': { description: Invalid node }
+        '403': { description: Same-origin admin required }
+        '409': { description: Prepare the core first }
+        '502': { description: No trusted response or probe busy }
+  /api/v1/metrics:
+    get:
+      tags: [Interfaces]
+      operationId: getTraffic
+      summary: TUN counters and current connection counts by running interface ID
+      responses:
+        '200':
+          description: At most 300 samples per interface, oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: object
+                  required: [id, device, version, dedicated, history, connections]
+                  properties:
+                    id: { type: string }
+                    device: { type: string }
+                    version: { type: string }
+                    dedicated: { type: boolean }
+                    history:
+                      type: array
+                      maxItems: 300
+                      items:
+                        type: object
+                        required: [at, up, down]
+                        properties:
+                          at: { type: integer, description: Unix milliseconds }
+                          up: { type: integer, minimum: 0, description: TUN tx bytes }
+                          down: { type: integer, minimum: 0, description: TUN rx bytes }
+                    connections:
+                      description: Null if unavailable. Only identifiable live matches are counted.
+                      type: [object, 'null']
+                      required: [open, tcp, udp, rules]
+                      properties:
+                        open: { type: integer }
+                        tcp: { type: integer }
+                        udp: { type: integer }
+                        rules:
+                          type: object
+                          additionalProperties: { type: integer }
   /api/v1/health:
     get:
       tags:
@@ -1358,6 +1492,11 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 components:
+  securitySchemes:
+    LocalAccount:
+      type: http
+      scheme: basic
+      description: Local admin or viewer from private access.json
   parameters:
     InterfaceId:
       name: id
@@ -1384,6 +1523,49 @@ components:
         type: string
         minLength: 1
   schemas:
+    Schedules:
+      type: object
+      additionalProperties: false
+      required: [refreshMinutes]
+      properties:
+        refreshMinutes:
+          type: object
+          description: HTTPS subscription IDs only, omit an ID to disable it
+          maxProperties: 256
+          additionalProperties: { type: integer, minimum: 5, maximum: 43200 }
+        coreIntervalHours: { type: integer, minimum: 0, maximum: 720, default: 0 }
+        autoDownload: { type: boolean, default: false, description: Requires a positive interval }
+        autoActivate: { type: boolean, default: false, description: Requires autoDownload }
+    Operations:
+      type: object
+      required: [arch, core, config, schedule, latest]
+      properties:
+        arch: { type: string }
+        config: { $ref: '#/components/schemas/Schedules' }
+        core:
+          type: object
+          required: [selected, previous, running]
+          properties:
+            selected: { type: string }
+            previous: { type: string }
+            running:
+              type: object
+              additionalProperties: { type: string }
+        schedule:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              next: { type: string, format: date-time }
+              failures: { type: integer }
+        latest:
+          type: object
+          properties:
+            at: { type: string, format: date-time }
+            version: { type: string }
+            status:
+              type: string
+              enum: ['', checked, resolve_failed, runtime_failed, download_failed, downloaded, activation_failed, restored, rollback_failed, activated]
     Health:
       type: object
       required:

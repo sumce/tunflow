@@ -15,13 +15,13 @@
 
 - 仓库：<https://github.com/sumce/tunflow>
 - Go 模块：`github.com/sumce/tunflow`
-- 阶段：**0.1.0-alpha.2**。M0、M1.1-A/B、单接口 TUN/SOCKS5 运行时（M1 MVP）与订阅/节点管理已实现；多接口、代理组、链式代理、复杂调度、认证与完整内核更新策略仍未实现。
+- 当前阶段为 **0.1.0-alpha.2 r10**，已实现原生多接口、画布 P1–P3、共享或独立引擎、策略组、代理链、可选 DNS 与协议、定时订阅和内核切换。运行边界见 [运维说明](docs/operations.md)。
 - 订阅/节点：支持多个 HTTPS URL 或本地 YAML 订阅、手动刷新、失败保留上次有效节点、跨订阅自动去重并保留来源；提供手动节点、搜索/筛选、单节点真实 Mihomo 延迟检测；订阅原始 URL、凭据和节点协议配置不会通过 API/日志返回。
-- 虚拟接口支持 `socks5` 与 `node` 两种出口模式；运行中切换会先验证候选引擎和策略，再提交数据库，并用 `node_guards` 保护新旧节点不被并发订阅刷新删除。切换与回滚运行在独立于 HTTP 请求的 context 中；回滚失败会明确返回 `rollback_failed`。TUN、策略路由与 fw4 边界保持不变，仍只处理一个 IPv4 TCP 来源。
+- 旧版单来源接口支持 `socks5` 与 `node` 两种出口模式；运行中切换会先验证候选引擎和策略，再提交数据库，并用 `node_guards` 保护新旧节点不被并发订阅刷新删除。切换与回滚运行在独立于 HTTP 请求的 context 中；回滚失败会明确返回 `rollback_failed`。TUN、策略路由与 fw4 边界保持不变，仍只处理一个 IPv4 TCP 来源。
 - 接口诊断将内核进程、TUN、策略路由规则/表、nftables、firewall4、出口连通性和经出口的 HTTP 请求分开呈现；服务端检查通过不等于指定设备已完成真实验收。
 - OpenWrt 0.1.0-alpha.1 APK 已由负责人完成实际安装验收；alpha.2 包由 CI 从当前 checkout 的前后端源码构建，安装/升级/卸载回归仍以负责人设备验证为准。不要提前声称 alpha.2 已在真机通过。
-- 当前 API 包括 health/system info、core releases/downloads/artifacts/runtime（含真实运行状态）、interfaces 生命周期/`restart`/`diagnostics`、`/api/v1/subscriptions` 与 `/api/v1/nodes`（含 `/nodes/{id}/delay`）。没有认证；写端点只接受本机回环且同源（或本机 Vite 开发源）的 JSON 请求；Controller 默认只监听 `127.0.0.1:8080`。
-- **当前优先级为可执行的画布编排。** alpha.2 的 `/topology` 是静态示意。下一次交付先做一个原生逻辑接口内多条规则到多个真实出口，随后验证多接口独立运行。范围和验收见[路线图](docs/roadmap.md)与[画布编排](docs/canvas.md)。
+- OpenWrt 服务默认使用本机 Basic 认证和独立管理员、只读账号。命令行可选 -auth。保持回环与同源写保护，接口变更同步更新 api/openapi.yaml。
+- 画布已接入真实策略模型。修改前请核对 [交互规范](docs/canvas-interactions.md)、[引擎隔离](docs/adr/0006-ports-and-isolation.md) 和 [最新验证](docs/spikes/009-operations.md)。
 
 ## 不可违背的约束
 

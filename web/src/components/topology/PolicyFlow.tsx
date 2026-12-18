@@ -57,6 +57,7 @@ import { type Pick } from './TargetPicker'
 type Content = {
   more?: (at: Point) => void
   compatible?: boolean
+  memberCompatible?: boolean
   frame?: Frame
   kind: 'frame' | 'interface' | 'rule' | 'default' | 'exit' | 'group' | 'chain' | 'action'
   label: string
@@ -230,7 +231,7 @@ function FlowBlock({ data, id }: NodeProps<Block>) {
       {data.kind === 'exit' && (
         <Handle
           id="member-in"
-          className="tf-member"
+          className={data.memberCompatible ? 'tf-member tf-compatible' : 'tf-member'}
           type="target"
           position={Position.Top}
           title={t('canvas.memberPort')}
@@ -332,6 +333,10 @@ export function PolicyFlow({
         items.push(c.id)
     }
     if (!items.length) return
+    for (const id of [...items]) {
+      if (!id.startsWith('group:') && !id.startsWith('chain:')) continue
+      for (const dep of dependencies(draft, id)) if (dep && !items.includes(dep)) items.push(dep)
+    }
     const { inputs, outputs } = ports(items)
     editFrame({
       id: uid('frame:'),
@@ -391,7 +396,13 @@ export function PolicyFlow({
     setMulti([])
   }
   const arrange = () => {
-    layout({ ...view, positions: {}, viewport: undefined, bends: {} })
+    const actions = Object.keys(view.positions).filter(
+      (id) => id.startsWith('action:') && !used.includes(id),
+    )
+    const positions = Object.fromEntries(
+      actions.map((id, i) => [id, { x: mobile ? 292 : 606, y: mid + (ordered.length + 1 + i) * step }]),
+    )
+    layout({ ...view, positions, viewport: undefined, bends: {} })
     requestAnimationFrame(() => void flow?.fitView(fit))
   }
   function copy(ids: string[]) {
@@ -424,6 +435,10 @@ export function PolicyFlow({
       ),
       { label: t('canvas.addGroup'), run: () => addObject('group', point) },
       { label: t('canvas.addChain'), run: () => addObject('chain', point) },
+      ...(['direct', 'reject'] as const).map((kind) => ({
+        label: t('canvas.action') + ' · ' + t(`canvas.${kind}`),
+        run: () => layout({ ...view, positions: { ...view.positions, ['action:' + kind]: point } }),
+      })),
       ...templates.map((tpl) => ({
         label: t('canvas.template') + ' · ' + tpl.frame.name,
         run: () => insertTemplate(tpl, point),
@@ -615,7 +630,7 @@ export function PolicyFlow({
       setEdge('')
     } else if (mod && k === 'c' && !window.getSelection()?.toString()) copy(selectedIds)
     else if (mod && k === 'v') paste()
-    else if (mod && k === 'a') setMulti(blocks.map((b) => b.id))
+    else if (mod && k === 'a') setMulti(blocks.filter((b) => !b.hidden).map((b) => b.id))
     else if (k === 'delete') {
       const wire = edges.find((w) => w.id === edge)
       if (wire?.selectable) disconnect(wire)
@@ -692,6 +707,7 @@ export function PolicyFlow({
       ...(draft.chains ?? []).map((c) => c.id),
       ...(draft.groups ?? []).map((g) => g.id),
       ...levels.keys(),
+      ...Object.keys(view.positions).filter((x) => x === 'action:direct' || x === 'action:reject'),
       ...view.nodes,
     ]),
   )
@@ -725,7 +741,8 @@ export function PolicyFlow({
       data: {
         ...data,
         more: (at) => open(at, id),
-        compatible: accepts(starting, id),
+        compatible: accepts(starting, id, 'in'),
+        memberCompatible: accepts(starting, id, 'member-in'),
         sets: draft.sets,
         issue:
           data.rule && !condition(data.rule).trim()
@@ -916,7 +933,13 @@ export function PolicyFlow({
       : f.items.length + ' · ' + t('canvas.references')
     if (f.collapsed)
       for (const id of f.items) {
-        if (!hiddenBy.has(id) && !frames.some((x) => x.id !== f.id && x.items.includes(id)))
+        const external =
+          !id.startsWith('chain:') &&
+          (draft.defaultNodeId === id ||
+            draft.rules.some((r) => r.nodeId === id && !f.items.includes(r.id)) ||
+            draft.groups?.some((g) => g.members.includes(id) && !f.items.includes(g.id)) ||
+            draft.chains?.some((c) => c.hops.includes(id) && !f.items.includes(c.id)))
+        if (!external && !hiddenBy.has(id) && !frames.some((x) => x.id !== f.id && x.items.includes(id)))
           hiddenBy.set(id, f.id)
       }
     block(f.id, ruleX + 312, mid + step * (i + 1), {
@@ -927,7 +950,7 @@ export function PolicyFlow({
       detail: f.inLabel + ' → ' + f.outLabel,
     })
     const b = blocks.at(-1)!
-    b.data.inspect = () => putFrame({ ...f, collapsed: !f.collapsed })
+    b.data.inspect = () => setMulti([f.id])
     if (!f.collapsed) {
       const anchor = blocks.find((x) => x.id === (f.input || f.items[0]))
       if (anchor) b.position = { x: anchor.position.x, y: anchor.position.y - 132 }

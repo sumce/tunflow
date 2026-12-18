@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -84,6 +85,27 @@ func writeNativeSection(ctx context.Context, l nativeListener, remove bool) erro
 }
 
 func (linuxBackend) checkNative(ctx context.Context, l nativeListener, known bool) error {
+	if l.Policy.IPv6 {
+		table := strconv.Itoa(l.ipv6Table())
+		if table == "0" {
+			return ErrNativeNotReady
+		}
+		for _, args := range [][]string{{"route", "show", "table", "all"}, {"rule", "show"}} {
+			text, err := runCommand(ctx, "ip", append([]string{"-6", "-j", "-N"}, args...)...)
+			var entries []struct{ Table, Dev, Oif, Dst string }
+			if err != nil || json.Unmarshal([]byte(text), &entries) != nil {
+				return ErrNativeNotReady
+			}
+			for _, entry := range entries {
+				if entry.Table != table {
+					continue
+				}
+				if !known || (args[0] == "rule" && entry.Oif != l.Device) || (args[0] == "route" && (entry.Dev != l.Device || entry.Dst != "default")) {
+					return ErrNativeNotReady
+				}
+			}
+		}
+	}
 	exists, err := nativeSection(ctx, l)
 	if err != nil {
 		return err

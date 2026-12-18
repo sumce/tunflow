@@ -69,6 +69,8 @@ type Manager struct {
 	shared    sharedEngine
 	dedicated map[string]*sharedEngine
 	shutdown  bool
+	exitProbe sync.Mutex
+	history   historyStore
 }
 
 type runtimeInstance struct {
@@ -1032,6 +1034,14 @@ func (m *Manager) ensureRuntimeLocked(ctx context.Context, version string) error
 }
 
 func (m *Manager) preparedCoreLocked(ctx context.Context) (string, error) {
+	if chosen, err := m.pinnedCore(ctx, "core.selected"); err != nil {
+		return "", err
+	} else if chosen != "" {
+		if err = m.ensureRuntimeLocked(ctx, chosen); err != nil {
+			return "", err
+		}
+		return chosen, nil
+	}
 	root := filepath.Join(m.runtimeDir, "cores")
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {

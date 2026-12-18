@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import {
   AlertTriangle,
   FileText,
@@ -297,6 +298,7 @@ export function SubscriptionsPage() {
           </Button>
         }
       />
+      <Link className="focus-ring inline-flex text-sm font-medium text-accent hover:underline" to="/settings">{t('canvas.ops')} →</Link>
 
       {error ? (
         <Panel role="alert" className="border-danger/40 bg-danger-soft/30 p-4 text-sm text-danger">

@@ -18,7 +18,7 @@
   <a href="LICENSE">MIT</a>
 </p>
 
-> **0.1.0-alpha.2 开发版 · r9**　`/topology` 已支持真实接口、节点和策略应用。在 OpenWrt QEMU 上验证了[多接口转发](docs/spikes/005-canvas.md)和[多入口共用出口、策略回滚与入口分流](docs/spikes/006-canvas-paths.md)。
+> **0.1.0-alpha.2 开发版 · r10**　`/topology` 已支持真实接口、节点和策略应用。在 OpenWrt QEMU 上验证了[多接口转发](docs/spikes/005-canvas.md)和[多入口共用出口、策略回滚与入口分流](docs/spikes/006-canvas-paths.md)。
 
 ## 设计目标 · 一个 LAN，多个出口
 
@@ -47,8 +47,8 @@ flowchart TD
 | 虚拟接口 | 多个具名 TUN，共享 Mihomo，按序匹配来源或目的 IPv4/CIDR、域名和目的 GeoIP，每个接口有一个默认目标 |
 | 画布 | 右键与触屏菜单、直角连线、撤销、子图、模板、集合、属性编辑、优先级、草稿、校验、应用与失败恢复 |
 | 流量范围 | 原生接口只处理 OpenWrt 送入的流量。旧单来源 IPv4 TCP 与手动 SOCKS5 保持原范围 |
-| 订阅与节点 | 多个 HTTPS 订阅或本地 YAML，仅读取顶层 `proxies`。支持手动刷新、失败保留旧节点、跨订阅去重、来源筛选和 Mihomo 延迟检测 |
-| 内核与诊断 | 下载并校验 Mihomo，准备运行时，分层检查进程、TUN、转发规则和出口连通性 |
+| 订阅与节点 | 多个 HTTPS 订阅或本地 YAML，仅读取顶层 `proxies`。支持手动或按来源定时刷新、失败退避和保留旧节点、跨订阅去重、来源筛选和 Mihomo 延迟检测 |
+| 内核与诊断 | 校验、激活、回退、可选自动更新，出口 IP 与地区探测，接口收发曲线、连接和当前命中统计。见[运维指南](docs/operations.md) |
 | 出口 | 节点、手选或自动调度组、多跳代理链、直连、阻断。沿用原路需要[在 OpenWrt 入口排除](docs/canvas.md#沿用-openwrt-原路) |
 | 依赖 | 目的 GeoIP 需要管理员提供地区网段文件。共享引擎共用 DNS，独立 DNS 使用独立引擎，LAN 引流由 OpenWrt 管理 |
 
@@ -56,8 +56,8 @@ flowchart TD
 
 ## 在 OpenWrt 试用
 
-1. 使用 OpenWrt 25.12.x x86_64 测试环境。前往 [OpenWrt APK 构建记录](https://github.com/sumce/tunflow/actions/workflows/openwrt-apk.yml)，选择对应代码版本的成功构建，下载 `tunflow-openwrt-x86_64-apk`。按[安装指南](docs/getting-started.md)核对校验值并安装。
-2. 管理 API **尚无认证**。保持 Controller 监听 `127.0.0.1:8080`，在管理电脑上用 SSH 端口转发访问。将示例主机名替换为路由器的管理地址。
+1. 使用 OpenWrt 25.12.6 x86_64 或 aarch64_generic 测试环境。前往 [OpenWrt APK 构建记录](https://github.com/sumce/tunflow/actions/workflows/openwrt-apk.yml)，选择对应代码版本的成功构建，按 `apk --print-arch` 下载对应架构的 APK。按[安装指南](docs/getting-started.md)核对校验值并安装。
+2. OpenWrt 服务默认要求登录，在路由器的私密 SSH 终端读取 `/srv/tunflow/access.json`，使用 `admin` 管理或 `viewer` 只读。保持 Controller 监听 `127.0.0.1:8080`，在管理电脑上用 SSH 端口转发访问。将示例主机名替换为路由器的管理地址。
 
    ```sh
    ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 root@router.example.invalid

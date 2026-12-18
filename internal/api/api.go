@@ -21,6 +21,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/sumce/tunflow/internal/core"
+	"github.com/sumce/tunflow/internal/operations"
 )
 
 const (
@@ -37,6 +38,7 @@ const (
 
 // Config configures the API handler.
 type Config struct {
+	Operations *operations.Service
 	// Version is the controller version reported by health and system info.
 	// An empty value falls back to DefaultVersion.
 	Version string
@@ -125,6 +127,7 @@ func IsAPIPath(rawPath string) bool {
 
 // handler holds the resolved configuration and serves the API routes.
 type handler struct {
+	operations    *operations.Service
 	version       string
 	webUIEmbedded bool
 	webUISource   string
@@ -157,6 +160,7 @@ func newHandler(cfg Config) *handler {
 		interfaces:    cfg.Interfaces,
 		subscriptions: cfg.Subscriptions,
 		nodes:         cfg.Nodes,
+		operations:    cfg.Operations,
 	}
 	if h.releases == nil {
 		resolver, err := core.NewResolver(core.ResolverOptions{})
@@ -181,6 +185,11 @@ func Mount(r chi.Router, cfg Config) {
 		api.NotFound(h.handleNotFound)
 		api.MethodNotAllowed(h.handleMethodNotAllowed)
 		api.Get("/v1/health", h.handleHealth)
+		api.Get("/v1/operations", h.operationsState)
+		api.Put("/v1/operations", h.operationsState)
+		api.Post("/v1/core/activate", h.activation)
+		api.Post("/v1/nodes/{id}/exit", h.probeExit)
+		api.Get("/v1/metrics", h.metrics)
 		api.Get("/v1/system/info", h.handleSystemInfo)
 		api.Get("/v1/core/releases/resolve", h.handleCoreReleaseResolve)
 		api.Get("/v1/core/downloads", h.handleListCoreDownloads)

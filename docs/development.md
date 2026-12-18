@@ -6,6 +6,8 @@
 
 本文档说明如何在本地开发、构建和测试 TunFlow，以及连接 OpenWrt 测试环境调试时必须遵守的安全注意事项。当前 alpha.2 已包含单接口 TUN/SOCKS5/节点运行时、订阅/节点管理、接口切换保护/诊断、首次使用引导和真实 WebUI 页面；多接口、代理组与完整内核更新策略仍在后续里程碑中，请以实际代码和 CI 为准并同步更新本文档。
 
+接手画布任务先读[画布编排](canvas.md)、[界面设计规范](../DESIGN.md)和 [ADR-0005](adr/0005-canvas-and-openwrt.md)。后文涉及静态示意图和单来源的说明仅适用于 alpha.2 基线。
+
 ## 1. 环境要求
 
 | 工具 | 版本 | 用途 |
@@ -32,6 +34,7 @@
 git clone https://github.com/sumce/tunflow.git tunflow
 cd tunflow
 
+# 如任务依赖尚未合并的功能，先切换到对应基线分支。
 # Go 依赖（首次运行或 go.mod 变化后）
 go mod download
 
@@ -328,7 +331,7 @@ CI 定义在 [.github/workflows/ci.yml](../.github/workflows/ci.yml)，在 `push
 - **只用专用测试路由器/虚拟机**，不要在生产路由器、家庭主路由或他人共用的设备上做破坏性实验。优先使用可快照/可回滚的虚拟机。
 - **保留带外访问**：路由和防火墙实验可能导致 SSH 断连。开始前确认有 VM 控制台或串口/物理控制台可用；必要时准备超时自动重启/回滚脚本（例如在确认安全的前提下安排定时恢复），避免把自己锁在设备外。
 - **SSH 凭据不落仓库**：使用 SSH 密钥（放在 `~/.ssh` 或 ssh-agent），不要把密码写进命令、脚本、文档或提交历史；不要在脚本里使用明文密码或 `sshpass`。将测试机别名放在仓库外的 `~/.ssh/config`。
-- **保持 Controller 绑定回环地址**：M0 Controller 没有认证。需要从开发机访问测试机上的 Controller 时，优先使用 SSH 本地端口转发，例如：
+- **保持 Controller 绑定回环地址**。当前 Controller 没有认证。需要从开发机访问测试机上的 Controller 时，优先使用 SSH 本地端口转发，例如：
 
   ```sh
   ssh -N -L 8080:127.0.0.1:8080 root@<lab-router>

@@ -6,7 +6,8 @@
 2. [架构设计](docs/architecture.md) 与 [领域模型](docs/domain-model.md)
 3. [ADR-0001 Runtime Engine](docs/adr/0001-runtime-engine.md)、[ADR-0002 技术栈与交付](docs/adr/0002-stack-and-delivery.md)、[ADR-0003 内核更新](docs/adr/0003-core-updates.md)、[ADR-0004 接口切换事务](docs/adr/0004-interface-switch-transactions.md)
 4. [Spike 001：单实例多 TUN 验证](docs/spikes/001-tun-runtime.md)
-5. 与改动相关的模块文档（如 [前端说明](web/README.md)、[OpenWrt 打包说明](openwrt/README.md)）
+5. [画布编排](docs/canvas.md)、[ADR-0005 画布与 OpenWrt 分工](docs/adr/0005-canvas-and-openwrt.md) 和 [界面设计规范](DESIGN.md)
+6. 与改动相关的模块文档（如 [前端说明](web/README.md)、[OpenWrt 打包说明](openwrt/README.md)）
 
 文档中的“已验证/未验证”“规划中/已实现”是重要的协作契约，不要为了让文档看起来完整而改动这些结论，除非有新的可复现验证记录。
 
@@ -20,18 +21,19 @@
 - 接口诊断将内核进程、TUN、策略路由规则/表、nftables、firewall4、出口连通性和经出口的 HTTP 请求分开呈现；服务端检查通过不等于指定设备已完成真实验收。
 - OpenWrt 0.1.0-alpha.1 APK 已由负责人完成实际安装验收；alpha.2 包由 CI 从当前 checkout 的前后端源码构建，安装/升级/卸载回归仍以负责人设备验证为准。不要提前声称 alpha.2 已在真机通过。
 - 当前 API 包括 health/system info、core releases/downloads/artifacts/runtime（含真实运行状态）、interfaces 生命周期/`restart`/`diagnostics`、`/api/v1/subscriptions` 与 `/api/v1/nodes`（含 `/nodes/{id}/delay`）。没有认证；写端点只接受本机回环且同源（或本机 Vite 开发源）的 JSON 请求；Controller 默认只监听 `127.0.0.1:8080`。
-- 下一阶段是完善内核安装/激活/切换/回滚与自动更新策略、多接口/Engine 调度、代理组与链式代理，以及认证与真机升级回归。详见 [路线图](docs/roadmap.md)。
+- **当前优先级为可执行的画布编排。** alpha.2 的 `/topology` 是静态示意。下一次交付先做一个原生逻辑接口内多条规则到多个真实出口，随后验证多接口独立运行。范围和验收见[路线图](docs/roadmap.md)与[画布编排](docs/canvas.md)。
 
 ## 不可违背的约束
 
-- 管理单位是逻辑虚拟接口，不是全局代理配置。
+- 用户在画布上编辑每个虚拟接口的有序规则和唯一默认目标。表单与画布共用领域模型，连线直接编辑引用。保存草稿和调整布局不能改变运行策略。
 - TUN Only，默认内核 Mihomo；不依赖 OpenClash。
 - 路由器运行时不依赖 Node.js、Docker 或外部数据库；前端只在开发和构建时使用 Node.js。
 - Mihomo 内核由 TunFlow 内部下载、校验、安装、开关和回滚，不依赖 OpenWrt 软件源的 `mihomo` 包；TunFlow 自身的升级仍走 OpenWrt 包管理。
 - 默认 Shared Engine（一个 Mihomo 进程承载多个具名 TUN Listener）；需要接口级独立 DNS、强隔离或不兼容配置时使用 Dedicated Engine。
 - 单 Mihomo 实例的 DNS 是全局的；不得在 UI、API 或文档中暗示 Shared Engine 支持接口级独立 DNS。
-- 所有由 TunFlow 管理的 TUN Listener 使用 `auto-route: false`。TunFlow 是策略路由、路由表、规则优先级和防火墙的唯一所有者。
-- TUN 设备被重建后外部策略路由会消失；每次重载/重启后必须重新安装并验证路由，不得只看 Mihomo 的 listening 日志。
+- 所有 TUN Listener 使用 `auto-route: false`。原生模式向 OpenWrt 提供稳定的 netifd 逻辑接口，用户在 OpenWrt 上选择引流。新接口无需测试设备，不改系统默认路由、DHCP 或外部防火墙策略。
+- alpha.2 的旧单来源接口保留原范围和切换保护。显式迁移前保持兼容。策略应用按接口保护所有相关节点，错误不得静默改走直连。
+- 重载后检查 TUN 和逻辑接口状态，恢复并验证自有资源，通知 OpenWrt 处理外部依赖。区分引擎运行、接口就绪、外部引流和客户端实际出口。
 - 配置变更以 Revision 为单位：校验 → 应用 → 健康检查 → 失败回滚。
 - 敏感信息（测试机地址、账号、密码、SSH 密钥、订阅 URL、节点凭据、Token）绝不提交到仓库、日志、测试夹具、截图或 Issue/PR。测试示例使用 `example.invalid`、RFC 5737 地址等占位值。
 - 外部命令直接传参，禁止通过 shell 字符串拼接；路径必须校验，日志与 API 响应必须脱敏。
@@ -44,7 +46,7 @@
 - 可通过完整配置热重载增删 Listener，无需重启进程；未变化的 Listener 设备保留，测试中的在途连接未中断。
 - Mihomo REST API 没有单 Listener 启停端点，重载是全局的。
 - 单实例 DNS 是全局的；多实例可以实现接口级独立 DNS，但固定内存开销更大。
-- 更改过的 TUN Listener 会被重建，其外部策略路由消失，必须由 TunFlow 重新安装。
+- 实验中更改过的 TUN Listener 会被重建，其外部策略路由消失。恢复责任按 [ADR-0005](docs/adr/0005-canvas-and-openwrt.md) 区分自有和外部配置。
 
 重新验证这些结论或提出相反设计时，应在 `docs/spikes/` 新增可复现证据，并更新 ADR；不要只改实现和文档结论。
 
@@ -59,8 +61,8 @@ internal/storage/         SQLite 打开、迁移、settings、core 下载任务/
 internal/core/            Mihomo 发布解析、下载/校验、下载任务管理（安装/激活/回滚规划中）
 internal/interface/       单接口 TUN/SOCKS5 或节点出口、策略路由、节点保护、切换回滚、诊断与节点延迟探针（package iface）
 internal/network/         [规划] TUN、策略路由、nftables/fw4
-internal/orchestration/   [规划] Engine 调度、配置事务
-internal/routing/         [规划] 路由与规则
+internal/orchestration/   [规划] 画布策略编排、Engine 调度和配置事务
+internal/routing/         [规划] 接口内规则校验与编译
 internal/subscription/    订阅解析/刷新、节点去重、来源与手动节点存储
 internal/monitor/         [规划] 监控与诊断
 web/                      React + TypeScript + Vite WebUI；embed*.go 负责嵌入
@@ -88,9 +90,9 @@ npm test
 npm run lint
 npm run typecheck
 npm run build
+cd ..
 
 # 嵌入 WebUI 的单二进制（需先构建 web/dist）
-cd web && npm run build && cd ..
 go build -tags embedweb -o bin/tunflow ./cmd/tunflow
 
 # 交叉编译（OpenWrt 目标）

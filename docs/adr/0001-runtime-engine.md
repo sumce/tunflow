@@ -1,12 +1,13 @@
 # ADR-0001：以 Runtime Engine 抽象支持共享与隔离两种形态
 
-- 状态：Accepted（初始决策，待真实 LAN 链路验证后复核）
+> 本文保留 2026-12-17 的决策记录。引擎与 DNS 决策继续有效。第 3、5 项及下文相关的路由归属由 [ADR-0005](0005-canvas-and-openwrt.md) 更新。原生模式下外部引流由 OpenWrt 管理，TunFlow 只恢复自有资源。
+
 - 日期：2026-12-17
 - 相关：[Spike 001](../spikes/001-tun-runtime.md)、[架构设计](../architecture.md)
 
 ## 背景
 
-TunFlow 要求每个虚拟接口拥有独立的代理节点、规则、DNS 和流量策略，同时希望默认减少资源占用。需要回答：一个 Mihomo 进程承载多个 TUN，还是每个接口一个 Mihomo 进程？
+TunFlow 需要让每个接口拥有独立策略，同时能在必要时隔离 DNS。为了降低常驻资源占用，需要评估一个 Mihomo 进程承载多个 TUN 和每个接口各用一个进程的适用范围。
 
 在 OpenWrt 25.12.6 x86_64 + Mihomo v1.19.35 上的实际验证发现：
 
@@ -22,9 +23,9 @@ TunFlow 要求每个虚拟接口拥有独立的代理节点、规则、DNS 和�
 2. 支持两种 Engine 形态：
    - **Shared Engine（默认）**：一个 Engine 承载多个虚拟接口，每个接口对应一个具名 TUN Listener。适用于共享 DNS 策略、没有 hard isolation 要求的接口。
    - **Dedicated Engine**：一个 Engine 只承载一个虚拟接口。触发条件包括接口声明独立 DNS、显式选择隔离模式、需要与共享 Engine 不兼容的配置，或后续增加的其他隔离要求。
-3. 所有由 TunFlow 管理的 TUN Listener 必须使用 `auto-route: false`。TunFlow 独占策略路由、路由表、规则优先级和 nftables/firewall4 集成，Mihomo 不接管系统默认路由。
+3. 所有由 TunFlow 管理的 TUN Listener 必须使用 `auto-route: false`。原决策将策略路由与防火墙集成集中在 TunFlow。原生模式按 [ADR-0005](0005-canvas-and-openwrt.md) 分工。
 4. Shared Engine 中每个接口可继续使用 Listener 级 `proxy` 或 `rule` 子规则；规则内容仍由 TunFlow 生成在全局配置中。接口调度器不得把必须拥有不同 DNS 的接口放进同一个 Shared Engine。
-5. 每次 Engine 配置重载或进程重启后，协调器都必须重新安装并校验该 Engine 名下所有接口的策略路由。不能以 Mihomo 的 “listening at” 日志作为数据路径就绪的唯一依据。
+5. 重载或重启后，协调器需要检查各接口的设备和转发状态。原决策要求统一重装路由，原生模式仅重装自有资源。监听日志无法证明数据路径已就绪。
 6. Core Manager 的安装、激活、回滚以 Engine 为影响单位；Engine 重启由协调器编排，并在激活失败时回滚内核版本和路由配置。
 
 ## 影响
@@ -33,7 +34,7 @@ TunFlow 要求每个虚拟接口拥有独立的代理节点、规则、DNS 和�
 
 - 默认路径资源效率高，并已被实际测试证明可行。
 - 需要独立 DNS 或故障隔离时无需改变上层虚拟接口模型。
-- TunFlow 保持对路由和防火墙的唯一所有权，能避免多个接口争抢默认路由。
+- 关闭 Mihomo 的自动路由可以避免多个接口争抢默认路由。
 - 后续扩展多内核或外部 DNS 前端时，Engine 边界仍然适用。
 
 ### 负面与成本

@@ -4,6 +4,10 @@ TunFlow 的 Web 管理界面：面向 OpenWrt 的多虚拟接口代理管理与�
 
 > 当前阶段：**0.1.0-alpha.2 前端**。WebUI 支持主题和语言偏好、Controller 健康检查、首次使用引导、虚拟接口（SOCKS5 或节点出口、重启、连接检测与切换失败提示）、多订阅导入/刷新/编辑、节点聚合/筛选/手动添加/延迟检测（含超时与不可用区分），以及内核版本查询、下载/校验、工件查看和真实运行状态。监控诊断仍为明确标注的“规划中”页面；网络编排页只包含明确标注的静态架构示意图。界面**不展示任何模拟的接口、订阅、节点或流量数据**。
 
+## 下一次交付
+
+按[界面设计规范](../DESIGN.md)和[画布交互与验收](../docs/canvas.md)实现 `/topology`。复用 React Flow，读取真实接口与节点，支持改接、保存草稿和应用。画布与属性栏编辑同一份策略。后文静态示意图的描述仅记录 alpha.2 现状。
+
 ## 技术栈
 
 | 领域 | 选型 |
@@ -238,6 +242,6 @@ go build -tags embedweb -o bin/tunflow ./cmd/tunflow
 - 接口页的“检测连接”调用 `/api/v1/interfaces/{id}/diagnostics`，把运行层、节点连通性和代理出网分开呈现；它不会替代指定测试设备上的实际访问验收。运行中切换失败会显示已恢复或回滚失败，不会把已停止的接口继续显示为运行中。
 - 下载任务界面依赖 M1.1-B 新增的 Controller 接口；旧版 Controller 返回 `404 not_found` 时会显示“当前 Controller 尚未提供内核下载接口”。
 - 下载任务创建/取消请求的客户端超时为 30 秒，读取任务与工件为 15 秒；取消请求超时或失败后界面提示错误并重新读取任务列表，以服务端状态为准（任务可能已在 Controller 中完成）。
-- 真实拓扑数据、监控指标与 ECharts 图表将在 M2/M4 阶段接入；当前路由与模块入口已预留。
+- 可执行画布优先交付。监控指标与 ECharts 图表另行排期，详见[路线图](../docs/roadmap.md)。
 - 主题/语言偏好仅保存在当前浏览器 `localStorage`，不会同步到 Controller（M0 范围）。
 - 依赖版本以 `web/package-lock.json` 为准；升级主版本（尤其是 TypeScript、Vite、Tailwind、React Flow）时请重新执行 `npm.cmd run lint`、`npm.cmd run typecheck`、`npm.cmd run build` 并回归交互巡检。

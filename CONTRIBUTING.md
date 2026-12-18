@@ -1,23 +1,23 @@
 # 参与 TunFlow 开发
 
-感谢你愿意参与 TunFlow。TunFlow 是面向 OpenWrt 的多虚拟接口代理管理与网络编排平台，最终会直接操作路由器上的 TUN 设备、策略路由、nftables 与代理内核，因此我们对**可验证性、可回滚性和安全性**的要求高于一般 Web 项目。
+TunFlow 是面向 OpenWrt 的虚拟接口与画布编排工具。转发变更可能影响局域网连接，提交时请说明如何验证和恢复。
 
 在开始之前，请先阅读：
 
 - [README](README.md)：项目定位、当前状态与快速开始。
 - [架构设计](docs/architecture.md) 与 [ADR](docs/adr/)：运行时 Engine、技术栈与内核更新等关键决策。
 - [开发指南](docs/development.md)：环境要求、启动方式、测试与 OpenWrt 调试安全注意事项。
-- [路线图](docs/roadmap.md)：当前里程碑与验收口径。
+- [路线图](docs/roadmap.md)、[画布编排](docs/canvas.md)与[设计规范](DESIGN.md)说明下一次交付的范围、交互和验收方式。
 
 ## 1. 开发流程
 
 1. **先讨论或认领**：较大的功能、架构调整或跨模块改动，先通过 issue 或团队任务说明目标、范围与验收方式，再开始实现。涉及架构决策的变更需要新增或修订 `docs/adr/` 中的 ADR。
-2. **从 `main` 拉分支**：分支名建议使用 `feat/<topic>`、`fix/<topic>`、`docs/<topic>`、`chore/<topic>`。
+2. 默认从 `main` 建立工作分支。依赖尚未合并的功能时，基于包含该功能的分支开发并将 PR 指向对应基线，避免夹带无关变更。分支名可用 `feat/<topic>`、`fix/<topic>`、`docs/<topic>`。
 3. **小步提交、保持可构建**：每个提交尽量聚焦一个逻辑变更；不要提交无法构建或测试失败的中间状态。
 4. **同步文档与代码**：改变行为、参数、环境变量、API 或构建方式时，同步更新 [README](README.md)、[docs/development.md](docs/development.md)、[api/openapi.yaml](api/openapi.yaml) 等相关文档。
 5. **提交 Pull Request**：说明改了什么、为什么改、如何验证、风险与回滚方式。等待评审通过后再合并；不要绕过 CI 或评审。
 
-> 当前仓库处于 M0 开发基线阶段，仅 Controller 与 WebUI 骨架可运行，M1+ 模块尚未实现。若发现文档与实现不一致，请以已验证的事实为准并在 PR 中修正文档，不要只是绕过。
+> alpha.2 已实现单来源 TUN、订阅和节点管理。可执行画布与 OpenWrt 原生逻辑接口属于 P0 目标。涉及路由归属时请遵循 [ADR-0005](docs/adr/0005-canvas-and-openwrt.md)。
 
 ## 2. 代码风格
 

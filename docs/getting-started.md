@@ -1,35 +1,47 @@
-# 从 OpenWrt APK 安装到测试设备通过代理上网
+# 在 OpenWrt 上试用单设备代理
 
-> 适用版本：0.1.0-alpha.2 体验包（OpenWrt 25.12.x x86_64）
-> 适用场景：把 TunFlow 当作旁路由，只让一台指定测试设备经过 OpenWrt，其他设备保持原网络路径。
+> **0.1.0-alpha.2 体验包 · OpenWrt 25.12.x x86_64**
+>
+> 只让一台指定测试设备经过 OpenWrt，其他设备保持原网络路径。
 
-本文给出以**普通用户**视角完成一次真实试用所需的全部步骤：安装/升级 APK、打开 WebUI、准备 Mihomo 内核、导入订阅、测试节点、创建并启动虚拟接口、让指定测试设备走代理、验证出口和流量，以及停止、切换节点、重启和卸载。文中地址、版本和文件名为占位值，请替换为你自己的环境。
+**本页只适用于 alpha.2 的单来源试用模式。** 「测试设备」填写客户端 IPv4，用来限制本次试用的作用范围。当前 TUN 会出现在 LuCI「设备」中，尚未注册成 LuCI「接口」里的逻辑出口。未来的[画布编排](canvas.md)将由 OpenWrt 选择哪些流量进入接口。
+
+以下步骤覆盖安装、导入节点、启动与验证、切换、恢复和卸载。示例地址需按本地环境替换。
 
 ## 0. 先了解当前范围
 
-本版本当前只支持：
+本版本的试用范围如下。
 
 - **单个虚拟接口**（不能同时创建多个）。
 - **一个来源 IPv4 地址的 TCP 流量**进入所选出口（订阅/手动节点，或手动 SOCKS5）。
-- Mihomo 以 TUN Only 运行，`auto-route: false`；策略路由、nftables 和 firewall4 由 TunFlow 管理。
+- Mihomo 使用 TUN 模式，保持 `auto-route: false`。TunFlow 为本次试用维护自有策略路由、nftables 标记和最小 firewall4 放行规则。
 - DNS 沿用原路径；UDP 与 IPv6 不接管。因此浏览器使用 QUIC/UDP、或站点走 IPv6 时，流量可能不经过代理；这是当前已知边界。
 - 不支持多接口、代理组、链式代理、复杂调度、认证、LuCI、真实拓扑和流量监控。
 - 管理 API 没有认证，Controller 默认只监听 `127.0.0.1:8080`。**不要**把它改成 `0.0.0.0` 或直接暴露到 LAN/WAN。通过 SSH 本地端口转发访问 WebUI。
 
 ## 1. 安装或升级 OpenWrt APK
 
-从当前 PR 的 GitHub Actions `OpenWrt APK` Artifact 下载 `tunflow-openwrt-x86_64-apk`，其中包含 `.apk` 和 `sha256sums`。在安装了 OpenWrt 25.12.x x86_64 的路由器上：
+在 [OpenWrt APK 构建记录](https://github.com/sumce/tunflow/actions/workflows/openwrt-apk.yml) 中选择对应版本的成功构建，下载并解压 `tunflow-openwrt-x86_64-apk`，得到 `.apk` 和 `sha256sums`。以下以 r5 为例。在管理电脑上将 `router.example.invalid` 替换为实际管理地址，上传文件并登录路由器。
 
 ```sh
-scp tunflow-0.1.0_alpha2-r5.apk root@<router-management-ip>:/tmp/
-ssh root@<router-management-ip>
-cd /tmp
-sha256sum tunflow-0.1.0_alpha2-r5.apk
+scp tunflow-0.1.0_alpha2-r5.apk root@router.example.invalid:/tmp/
+ssh root@router.example.invalid
+```
+
+在路由器上计算包的 SHA-256，与构建产物中 `sha256sums` 的对应行核对。
+
+```sh
+sha256sum /tmp/tunflow-0.1.0_alpha2-r5.apk
+```
+
+仅在确认构建来源可信且摘要相同后安装。`--allow-untrusted` 允许安装此体验包，摘要检查不能代替来源验证。
+
+```sh
 apk update
 apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r5.apk
 ```
 
-先核对 SHA-256 与下载来源一致，再安装。软件包会从 OpenWrt 软件源解析依赖：`kmod-tun`、`ip-full`、`firewall4`、`ca-bundle`。Mihomo 内核不是软件包依赖，由 TunFlow 在 WebUI 中下载和校验。
+软件包从 OpenWrt 软件源解析 `kmod-tun`、`ip-full`、`firewall4` 和 `ca-bundle`。Mihomo 内核由 TunFlow 在 WebUI 中下载和校验。
 
 安装完成后检查服务和健康接口：
 
@@ -68,10 +80,10 @@ curl http://127.0.0.1:8080/api/v1/core/runtime
 Controller 只监听路由器回环地址。在管理电脑上建立 SSH 本地端口转发：
 
 ```sh
-ssh -N -L 8080:127.0.0.1:8080 root@<router-management-ip>
+ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 root@router.example.invalid
 ```
 
-然后在浏览器打开 <http://127.0.0.1:8080>。如果本机 8080 已被占用，改成 `-L 18080:127.0.0.1:8080` 并访问 `http://127.0.0.1:18080`。
+然后在浏览器打开 <http://127.0.0.1:8080>。如果本机 8080 已被占用，改成 `-L 127.0.0.1:18080:127.0.0.1:8080` 并访问 `http://127.0.0.1:18080`。
 
 首次进入概览页会看到真实的第一使用引导：**准备内核 → 导入订阅 → 选择节点 → 创建虚拟接口 → 启动代理 → 验证连接**。每一步的状态都来自 Controller，不展示模拟数据。
 
@@ -160,10 +172,10 @@ TunFlow 只解析顶层 `proxies`，不会导入 `rules`、`dns`、`tun`、`prox
 
      记录结果中的 `ip=`。
    - 启动 TunFlow 接口后，在测试设备上重新访问同一地址。`ip=` 应变为所选节点的出口地址；否则查看“检测连接”的失败项。
-5. 流量计数：在路由器上找到接口页面显示的 TUN 设备名（例如 `tf01234567`），记录启动前后的收发计数：
+5. 流量计数：将 `tf01234567` 换成接口页面显示的实际 TUN 名称。在接口已启动的情况下，分别记录客户端发起请求前后的计数。
 
    ```sh
-   ip -s link show dev <tun-device>
+   ip -s link show dev tf01234567
    ```
 
    通过测试设备访问后，RX/TX 计数应增加。也可以查看 Controller 的实际状态和路由/防火墙证据：

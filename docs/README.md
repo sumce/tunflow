@@ -1,21 +1,42 @@
-# TunFlow 文档索引
+# TunFlow 文档
 
-| 文档 | 内容 |
+## 使用 TunFlow
+
+- [试用指南](getting-started.md)从下载 APK 开始，带你用一台非管理设备验证 alpha.2 的单来源代理、切换出口和恢复原路径。
+- [安装包与服务管理](../openwrt/README.md)说明 OpenWrt 依赖、procd、UCI、升级和卸载保留的数据。
+
+## 理解下一次交付
+
+| 想了解的问题 | 从这里开始 |
 | --- | --- |
-| [架构设计](architecture.md) | 领域模型、Runtime Engine、组件职责、配置事务、安全模型与 OpenWrt 集成 |
-| [领域模型](domain-model.md) | 虚拟接口、Engine、订阅、节点、链路、策略与拓扑的实体关系和校验规则 |
-| [ADR-0001：Runtime Engine](adr/0001-runtime-engine.md) | Shared Engine 与 Dedicated Engine 的划分，以及接口级 DNS 的处理 |
-| [ADR-0002：技术栈与单二进制交付](adr/0002-stack-and-delivery.md) | Go + React 技术栈、SQLite、WebUI 嵌入与交付方式 |
-| [ADR-0003：内核自动更新](adr/0003-core-updates.md) | TunFlow 内置的 Mihomo 下载、校验、激活、回滚与存储策略 |
-| [ADR-0004：单接口切换操作保护](adr/0004-interface-switch-transactions.md) | 节点 guard、请求解耦的失败恢复、候选先验证再提交与接口诊断边界 |
-| [Spike 001：单实例多 TUN](spikes/001-tun-runtime.md) | OpenWrt 测试机上的运行时验证结果与限制 |
-| [Spike 002：M0 基线验证](spikes/002-m0-baseline-smoke.md) | 本地、CI 与 OpenWrt 上的控制器/内嵌 WebUI/单二进制冒烟结果 |
-| [Spike 003：Core 下载与校验](spikes/003-core-download-smoke.md) | M1.1-A/B 离线测试、宿主真实下载、取消/重启恢复与性能测量记录 |
-| [开发指南](development.md) | 环境搭建、本地运行、构建、测试和贡献流程 |
-| [快速开始](getting-started.md) | 从 OpenWrt APK 安装到指定设备实际通过代理上网的完整操作步骤 |
-| [路线图](roadmap.md) | 从开发准备到打包加固的阶段计划 |
-| [OpenAPI 契约](../api/openapi.yaml) | Controller REST API 契约 |
-| [OpenWrt 打包说明](../openwrt/README.md) | procd/UCI 约定与 SDK 打包的当前状态 |
-| [协作者与 AI Agent 指南](../AGENTS.md) | 架构约束、已验证事实、常用命令与跨代理协作流程 |
+| 同一接口中怎样让不同设备走不同节点？ | [画布编排与最小验收](canvas.md) |
+| 为什么创建接口不应要求测试设备，谁选择 LAN 出口？ | [ADR-0005 画布与 OpenWrt 分工](adr/0005-canvas-and-openwrt.md) |
+| 编辑器的布局、主题和移动端如何处理？ | [界面设计规范](../DESIGN.md) |
+| 先交付什么，哪些能力还在规划？ | [路线图](roadmap.md) |
 
-贡献前请阅读 [CONTRIBUTING](../CONTRIBUTING.md)。
+## 开发与维护
+
+- [架构设计](architecture.md) · [领域模型](domain-model.md) · [OpenAPI 契约](../api/openapi.yaml)
+- [开发指南](development.md) · [WebUI](../web/README.md) · [测试说明](../tests/README.md)
+- [贡献流程](../CONTRIBUTING.md) · [协作与 AI Agent 指南](../AGENTS.md)
+
+## 架构决策
+
+| 决策 | 覆盖范围 |
+| --- | --- |
+| [ADR-0001 运行引擎](adr/0001-runtime-engine.md) | 共享与独立实例、DNS 隔离。路由归属按 ADR-0005 更新 |
+| [ADR-0002 技术栈与交付](adr/0002-stack-and-delivery.md) | Go、React、SQLite 和单二进制交付 |
+| [ADR-0003 内核更新](adr/0003-core-updates.md) | 下载、校验、激活、回滚与存储设计 |
+| [ADR-0004 接口切换事务](adr/0004-interface-switch-transactions.md) | 节点引用保护、候选预检、失败恢复与诊断 |
+| [ADR-0005 画布与 OpenWrt 分工](adr/0005-canvas-and-openwrt.md) | 入口选择、接口内策略、设备重建与旧版兼容 |
+
+## 实验记录
+
+每份记录仅覆盖其列出的构建、环境和测试范围。
+
+| 记录 | 验证内容 |
+| --- | --- |
+| [Spike 001](spikes/001-tun-runtime.md) | Mihomo 多 TUN Listener、独立子规则与共享 DNS 的限制 |
+| [Spike 002](spikes/002-m0-baseline-smoke.md) | Controller、内嵌 WebUI 和单二进制启动 |
+| [Spike 003](spikes/003-core-download-smoke.md) | 内核下载、校验、取消和中断恢复 |
+| [Spike 004](spikes/004-interface-switch.md) | OpenWrt 虚拟机中切换出口、重启与流量保护 |

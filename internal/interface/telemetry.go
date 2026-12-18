@@ -190,13 +190,24 @@ func (m *Manager) Traffic(ctx context.Context) map[string]*Traffic {
 // Discard peer addresses, domains and adapter names. Attribute a rule only
 // when both its type and payload have a known mapping in the live policy.
 func summarize(r io.Reader, set listeners) map[string]*Activity {
+	// Mihomo uses an explicit null `connections` value when there are no live
+	// connections. Only an absent field (or an undecodable payload) means the
+	// snapshot is unknown; null is a real zero observed from the engine.
 	var v struct {
-		Connections []struct {
-			Metadata          struct{ InboundName, Network string }
-			Rule, RulePayload string
-		}
+		Connections json.RawMessage `json:"connections"`
 	}
-	if json.NewDecoder(io.LimitReader(r, 4<<20)).Decode(&v) != nil || v.Connections == nil {
+	if json.NewDecoder(io.LimitReader(r, 4<<20)).Decode(&v) != nil {
+		return nil
+	}
+	raw := strings.TrimSpace(string(v.Connections))
+	if raw == "" {
+		return nil
+	}
+	var connections []struct {
+		Metadata          struct{ InboundName, Network string }
+		Rule, RulePayload string
+	}
+	if raw != "null" && json.Unmarshal(v.Connections, &connections) != nil {
 		return nil
 	}
 	out := map[string]*Activity{}
@@ -217,7 +228,7 @@ func summarize(r io.Reader, set listeners) map[string]*Activity {
 		}
 		keys[id] = index
 	}
-	for _, c := range v.Connections {
+	for _, c := range connections {
 		id, ok := strings.CutPrefix(c.Metadata.InboundName, "tf-in-")
 		a := out[id]
 		if !ok || a == nil {

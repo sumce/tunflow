@@ -63,6 +63,12 @@ func TestConnectionsAreScoped(t *testing.T) {
 	if summarize(strings.NewReader("{}"), listeners{}) != nil {
 		t.Fatal("absent connections should be unknown")
 	}
+	// Mihomo serializes an empty connection list as an explicit JSON null.
+	// That is a known zero, not a failed snapshot.
+	empty := summarize(strings.NewReader(`{"connections":null}`), listeners{"a": {Policy: routing.Policy{}}})
+	if len(empty) != 1 || empty["a"] == nil || empty["a"].Open != 0 {
+		t.Fatalf("explicit null connections = %#v, want known zero", empty)
+	}
 }
 func TestExitResponse(t *testing.T) {
 	for _, bad := range []string{`{"success":true,"ip":"127.0.0.1","country":"test"}`, `{"success":false}`, strings.Repeat(" ", 16385)} {

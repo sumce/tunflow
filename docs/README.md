@@ -45,3 +45,4 @@
 | [Spike 004](spikes/004-interface-switch.md) | OpenWrt 虚拟机中切换出口、重启与流量保护 |
 | [Spike 005](spikes/005-canvas.md) | 画布改接、原生多接口转发与失败回滚 |
 | [Spike 006](spikes/006-canvas-paths.md) | 代理组、链式出口、域名分流与拖动稳定性 |
+| [Spike 011](spikes/011-r13-dashboard-quality.md) | R13 仪表盘真实数据、节点延迟/下载测速任务、版本注入与 r12→r13 更新 |

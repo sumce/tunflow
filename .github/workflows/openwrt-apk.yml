@@ -92,6 +92,10 @@ jobs:
 
       - name: Build TunFlow APK
         working-directory: /tmp/openwrt-sdk
+        env:
+          # PKG_BUILD_DIR may be a copied staging tree without .git; inject the
+          # real commit explicitly so Settings can show traceable build data.
+          TUNFLOW_COMMIT: ${{ github.sha }}
         run: |
           rm -rf package/tunflow
           cp -a "$GITHUB_WORKSPACE/openwrt" package/tunflow

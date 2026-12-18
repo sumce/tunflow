@@ -61,3 +61,19 @@ func TestChainRejectsLoopsDanglingAndUnsupportedHops(t *testing.T) {
 		t.Fatalf("bad transport: %v", issues)
 	}
 }
+
+func TestWaypointsAreBounded(t *testing.T) {
+	p := Policy{Name: "test", DefaultNodeID: Reject}
+	l := Layout{Bends: map[string][]Point{"default/action:reject": {{X: -2, Y: 20}}}}
+	if !CheckShape(p, l) {
+		t.Fatal("valid waypoint rejected")
+	}
+	l.Bends["default/action:reject"] = make([]Point, 17)
+	if CheckShape(p, l) {
+		t.Fatal("waypoint limit")
+	}
+	l.Bends["default/action:reject"] = []Point{{Y: 1e7}}
+	if CheckShape(p, l) {
+		t.Fatal("point out of range")
+	}
+}

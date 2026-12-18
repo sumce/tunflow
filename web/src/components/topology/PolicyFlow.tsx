@@ -1,5 +1,11 @@
+import { CanvasMenu, type Choice, type Menu } from './CanvasMenu'
+import { copyRules, moveRule, type History } from './editing'
+import { Wire } from './Wire'
+import { Ellipsis, Undo2, Redo2 } from 'lucide-react'
+import type { Policy } from '../../lib/policy'
 import { pathNames } from './paths'
 import {
+  ConnectionLineType,
   Background,
   Handle,
   MarkerType,
@@ -44,6 +50,8 @@ import { Condition } from './Condition'
 import { type Pick } from './TargetPicker'
 
 type Content = {
+  more?: (at: Point) => void
+  compatible?: boolean
   kind: 'interface' | 'rule' | 'default' | 'exit' | 'group' | 'chain' | 'action'
   label: string
   title: string
@@ -91,8 +99,25 @@ function FlowBlock({ data, id }: NodeProps<Block>) {
         .join(' ')}
     >
       {data.kind !== 'interface' && (
-        <Handle type="target" position={Position.Left} isConnectable={isExit} />
+        <Handle
+          className={data.compatible ? 'tf-compatible' : ''}
+          type="target"
+          position={Position.Left}
+          isConnectable={isExit}
+        />
       )}
+      <button
+        type="button"
+        className="tf-more nodrag"
+        aria-label={t('canvas.more')}
+        onClick={(e) => {
+          e.stopPropagation()
+          const rect = e.currentTarget.getBoundingClientRect()
+          data.more?.({ x: rect.left, y: rect.bottom })
+        }}
+      >
+        <Ellipsis size={17} />
+      </button>
       <div className="tf-block-body">
         {data.editing && data.rule && data.patch ? (
           <Condition compact focus rule={data.rule} patch={data.patch} done={() => data.focus?.('')} />
@@ -101,7 +126,9 @@ function FlowBlock({ data, id }: NodeProps<Block>) {
             <button
               type="button"
               className="tf-block-label"
-              onClick={data.inspect}
+              onClick={(e) => {
+                if (!e.ctrlKey && !e.metaKey && !e.shiftKey) data.inspect()
+              }}
               aria-pressed={data.active}
               title={t('canvas.inspect')}
             >
@@ -119,7 +146,12 @@ function FlowBlock({ data, id }: NodeProps<Block>) {
               type="button"
               className="tf-heading"
               title={data.title}
-              onClick={data.rule ? () => data.focus?.(id) : data.inspect}
+              onClick={(e) => {
+                if (!e.ctrlKey && !e.metaKey && !e.shiftKey) {
+                  if (data.rule) data.focus?.(id)
+                  else data.inspect()
+                }
+              }}
             >
               <strong>{data.title}</strong>
             </button>
@@ -152,6 +184,7 @@ function FlowBlock({ data, id }: NodeProps<Block>) {
   )
 }
 
+const edgeTypes = { orthogonal: Wire }
 const types = { block: FlowBlock }
 const fit = { padding: '5%' as const, maxZoom: 1.1, minZoom: 0.15 }
 export const transferType = 'application/x-tunflow-node'
@@ -166,12 +199,26 @@ type Props = {
   selected: string
   inspect: (id: string) => void
   connect: (source: string, target: string) => void
-  layout: (layout: Layout, dirty?: boolean) => void
+  layout: (layout: Layout, dirty?: boolean, drag?: boolean) => void
+  endDrag: () => void
+  history: History
+  undo: (redo?: boolean) => void
+  edit: (p: Policy, l?: Layout) => void
+  removeMany: (ids: string[], replace?: boolean) => void
+  addObject: (k: 'group' | 'chain', point?: Point) => void
+  addRule: (point?: Point, d?: Rule['direction']) => void
   dropNode: (id: string, point: Point) => void
   issue: (id: string) => string | undefined
 }
 
 export function PolicyFlow({
+  edit,
+  removeMany,
+  addObject,
+  addRule,
+  undo,
+  history,
+  endDrag,
   pick,
   patchRule,
   focus,
@@ -189,7 +236,7 @@ export function PolicyFlow({
   const theme = useResolvedTheme()
   const { draft, layout: view } = doc
   const mobile = useMediaQuery('(max-width: 639px)')
-  const flow = useRef<ReactFlowInstance<Block, Edge> | null>(null)
+  const [flow, setFlow] = useState<ReactFlowInstance<Block, Edge> | null>(null)
   const container = useRef<HTMLDivElement>(null)
   const [zoom, setZoom] = useState(view.viewport?.zoom ?? 1)
   const [edge, setEdge] = useState('')
@@ -199,6 +246,167 @@ export function PolicyFlow({
   const blocks: Block[] = []
   const edges: Edge[] = []
   const exits = new Map(library.map((n) => [n.id, n]))
+  const [menu, showMenu] = useState<Menu>()
+  const [multi, setMulti] = useState<string[]>([])
+  const [starting, setStarting] = useState('')
+  const [clipboard, setClipboard] = useState<Rule[]>([])
+  const cancelled = useRef(false)
+  const selectedIds = multi.length ? multi : selected ? [selected] : []
+  const atFlow = (p: Point) => flow?.screenToFlowPosition(p) ?? p
+  const changePoint = (id: string, points: Point[], drag = false) => {
+    layout({ ...view, bends: { ...view.bends, [id]: points } }, true, drag)
+  }
+  const arrange = () => {
+    layout({ ...view, positions: {}, viewport: undefined, bends: {} })
+    requestAnimationFrame(() => void flow?.fitView(fit))
+  }
+  function copy(ids: string[]) {
+    setClipboard(copyRules(draft.rules, ids))
+  }
+  function paste(point?: Point) {
+    if (!clipboard.length) return
+    const extra = copyRules(
+      clipboard,
+      clipboard.map((r) => r.id),
+    )
+    const positions = { ...view.positions }
+    if (point)
+      extra.forEach((r, i) => {
+        positions[r.id] = { x: point.x, y: point.y + 146 * i }
+      })
+    edit({ ...draft, rules: [...draft.rules, ...extra] }, { ...view, positions })
+    inspect('')
+    setMulti(extra.map((r) => r.id))
+    setEdge('')
+  }
+  const cards = (at: Point) => {
+    const point = atFlow(at)
+    const choices: Choice[] = [
+      ...(['source', 'destination', 'domain', 'suffix', 'keyword', 'geoip'] as const).map((d) => ({
+        label: t('canvas.rule') + ' · ' + t(`canvas.${d}`),
+        run: () => addRule(point, d),
+      })),
+      { label: t('canvas.addGroup'), run: () => addObject('group', point) },
+      { label: t('canvas.addChain'), run: () => addObject('chain', point) },
+      ...library.map((n) => ({
+        label: n.name + ' · ' + n.type.toUpperCase(),
+        run: () => dropNode(n.id, point),
+      })),
+    ]
+    showMenu({ at, search: true, choices })
+  }
+  function open(at: Point, id = '', wire?: Edge, selection?: string[]) {
+    const choices: Choice[] = []
+    const ids = selection ?? (id ? [id] : [])
+    const ruleIndex = draft.rules.findIndex((r) => r.id === id)
+    const point = atFlow(at)
+    setEdge(wire?.id ?? '')
+    setMulti(ids)
+    if (wire) {
+      const points = view.bends?.[wire.id] ?? []
+      choices.push({
+        label: t('canvas.bend'),
+        run: () => changePoint(wire.id, [...points, point]),
+        disabled: points.length >= 16,
+      })
+      if (points.length)
+        choices.push({ label: t('canvas.clearBends'), run: () => changePoint(wire.id, []) })
+      if (wire.selectable)
+        choices.push({
+          label: t('canvas.disconnect'),
+          key: 'Del',
+          danger: true,
+          run: () => disconnect(wire),
+        })
+    } else if (ids.length) {
+      if (id) choices.push({ label: t('canvas.inspect'), run: () => inspect(id) })
+      if (ruleIndex >= 0) {
+        for (const step of [-1, 1])
+          choices.push({
+            label: t(step === -1 ? 'canvas.up' : 'canvas.down'),
+            disabled: !draft.rules[ruleIndex + step],
+            run: () => edit(moveRule(draft, id, step)),
+          })
+      }
+      if (draft.rules.some((r) => ids.includes(r.id)))
+        choices.push({ label: t('canvas.copy'), key: 'Ctrl C', run: () => copy(ids) })
+      if (ruleIndex >= 0 || id === 'default') {
+        choices.push({ label: t('canvas.replaceNode'), run: () => pick(id) })
+        if (ruleIndex >= 0 ? draft.rules[ruleIndex].nodeId : draft.defaultNodeId)
+          choices.push({ label: t('canvas.disconnect'), run: () => connect(id, '') })
+      } else if (id && id !== 'interface') {
+        choices.push({ label: t('canvas.refsTitle'), run: () => inspect(id) })
+        if (exits.has(id))
+          choices.push({ label: t('canvas.replaceNode'), run: () => removeMany([id], true) })
+      }
+      if (ids.some((key) => key !== 'default' && key !== 'interface'))
+        choices.push({
+          label: t(
+            selection ? 'canvas.deleteSelection' : ruleIndex >= 0 ? 'canvas.delete' : 'canvas.remove',
+          ),
+          key: 'Del',
+          danger: true,
+          run: () => {
+            removeMany(ids)
+            setMulti([])
+          },
+        })
+    } else {
+      inspect('')
+      choices.push(
+        { label: t('canvas.cards'), run: () => cards(at) },
+        { label: t('canvas.addRule'), run: () => addRule(point) },
+        {
+          label: t('canvas.paste'),
+          disabled: !clipboard.length,
+          key: 'Ctrl V',
+          run: () => paste(point),
+        },
+        { label: t('canvas.arrange'), run: arrange },
+      )
+    }
+    showMenu({ at, choices })
+  }
+  function disconnect(w: Edge) {
+    setEdge('')
+    connect(w.source, '')
+  }
+  function shortcuts(e: KeyboardEvent) {
+    if (
+      e.defaultPrevented ||
+      e.isComposing ||
+      menu ||
+      document.querySelector('[role=dialog],.tf-board[aria-busy=true]') ||
+      (e.target instanceof HTMLElement &&
+        (e.target.isContentEditable || e.target.closest('input,textarea,select,[role=textbox]')))
+    )
+      return
+    const k = e.key.toLowerCase()
+    const mod = e.ctrlKey || e.metaKey
+    if (k === 'escape') {
+      cancelled.current = true
+      setStarting('')
+      setMulti([])
+      setEdge('')
+      return
+    }
+    if (mod && (k === 'z' || k === 'y')) {
+      undo(k === 'y' || e.shiftKey)
+      setMulti([])
+      setEdge('')
+    } else if (mod && k === 'c' && !window.getSelection()?.toString()) copy(selectedIds)
+    else if (mod && k === 'v') paste()
+    else if (mod && k === 'a') setMulti(blocks.map((b) => b.id))
+    else if (k === 'delete') {
+      const wire = edges.find((w) => w.id === edge)
+      if (wire?.selectable) disconnect(wire)
+      else if (!wire) {
+        removeMany(selectedIds)
+        setMulti([])
+      }
+    } else return
+    e.preventDefault()
+  }
   const name = pathNames(draft, library, t)
   const previous = pathNames(doc.applied ?? draft, library, t)
   const used = targets(draft)
@@ -230,9 +438,12 @@ export function PolicyFlow({
       id,
       type: 'block',
       measured: measured.get(id),
+      selected: multi.includes(id),
       position: view.positions[id] ?? { x, y },
       data: {
         ...data,
+        more: (at) => open(at, id),
+        compatible: !!starting && ordered.includes(id),
         issue:
           data.rule && !condition(data.rule).trim()
             ? t('canvas.fill')
@@ -244,6 +455,7 @@ export function PolicyFlow({
           roots.has(id),
         inspect: () => {
           setEdge('')
+          setMulti([id])
           inspect(id)
         },
       },
@@ -255,7 +467,7 @@ export function PolicyFlow({
   function wire(source: string, target: string) {
     if (!target) return
     const fixed = source === 'interface'
-    const id = source + ':' + target
+    const id = source + '/' + target
     const active =
       edge === id ||
       [source, target].includes(selected) ||
@@ -270,7 +482,17 @@ export function PolicyFlow({
       id,
       source,
       target,
-      type: 'default',
+      type: 'orthogonal',
+      data: {
+        points: view.bends?.[id] ?? [],
+        stop: endDrag,
+        move: (i: number, x: number, y: number) =>
+          changePoint(
+            id,
+            (view.bends?.[id] ?? []).map((p, j) => (i === j ? atFlow({ x, y }) : p)),
+            true,
+          ),
+      },
       reconnectable: fixed ? false : 'target',
       deletable: false,
       selectable: !fixed,
@@ -304,7 +526,7 @@ export function PolicyFlow({
       pick,
       title: condition(r) || (isIP(r) ? t('canvas.newRule') : t('canvas.fill')),
       label: t(`canvas.${r.direction}`),
-      detail: issue(r.id) || targetDetail(r.nodeId),
+      detail: (r.nodeId && issue(r.id)) || targetDetail(r.nodeId),
       previous:
         old && doc.runningRevision ? t('canvas.activePath') + ' · ' + previous(old.nodeId) : undefined,
       pending:
@@ -367,6 +589,10 @@ export function PolicyFlow({
       hops: chain?.hops.map((h) => ({ id: h, name: name(h), open: () => inspect(h || id) })),
     })
   })
+  useEffect(() => {
+    window.addEventListener('keydown', shortcuts)
+    return () => window.removeEventListener('keydown', shortcuts)
+  })
   // Removal need not generate another dimensions event. Prune explicitly.
   const present = new Set(blocks.map((b) => b.id))
   if ([...measured.keys()].some((id) => !present.has(id))) {
@@ -379,9 +605,9 @@ export function PolicyFlow({
     if (!el) return
     const added = lastCount.current < blocks.length
     lastCount.current = blocks.length
-    if (added && !hasViewport && !selected) requestAnimationFrame(() => void flow.current?.fitView(fit))
+    if (added && !hasViewport && !selected) requestAnimationFrame(() => void flow?.fitView(fit))
     const observer = new ResizeObserver(() => {
-      const api = flow.current
+      const api = flow
       if (!api) return
       if (!selected && !focus) return
       const node = api.getNode(focus || selected)
@@ -399,13 +625,13 @@ export function PolicyFlow({
     })
     observer.observe(el)
     return () => observer.disconnect()
-  }, [selected, focus, blocks.length, hasViewport, mobile])
+  }, [selected, focus, blocks.length, hasViewport, mobile, flow])
 
   const fitAll = () => {
-    void flow.current?.fitView(fit)
+    void flow?.fitView(fit)
   }
   const zoomBy = async (increase: boolean) => {
-    const api = flow.current
+    const api = flow
     if (!api) return
     if (increase) await api.zoomIn()
     else await api.zoomOut()
@@ -413,6 +639,10 @@ export function PolicyFlow({
   }
   return (
     <div
+      onDoubleClick={(e) => {
+        if (e.target instanceof Element && e.target.classList.contains('react-flow__pane'))
+          cards({ x: e.clientX, y: e.clientY })
+      }}
       className="tf-flow"
       ref={container}
       onDragOver={(e) => {
@@ -420,18 +650,53 @@ export function PolicyFlow({
       }}
       onDrop={(e) => {
         const id = e.dataTransfer.getData(transferType)
-        if (!flow.current || !exits.has(id)) return
+        if (!flow || !exits.has(id)) return
         e.preventDefault()
-        dropNode(id, flow.current.screenToFlowPosition({ x: e.clientX, y: e.clientY }))
+        dropNode(id, flow.screenToFlowPosition({ x: e.clientX, y: e.clientY }))
       }}
     >
       <ReactFlow<Block, Edge>
         nodes={blocks}
         edges={edges}
         nodeTypes={types}
+        edgeTypes={edgeTypes}
+        connectionLineType={ConnectionLineType.Step}
+        zoomOnDoubleClick={false}
+        onPaneContextMenu={(e) => {
+          e.preventDefault()
+          open({ x: e.clientX, y: e.clientY })
+        }}
+        onNodeContextMenu={(e, n) => {
+          e.preventDefault()
+          open({ x: e.clientX, y: e.clientY }, n.id)
+        }}
+        onSelectionContextMenu={(e, nodes) => {
+          e.preventDefault()
+          open(
+            { x: e.clientX, y: e.clientY },
+            '',
+            undefined,
+            nodes.map((n) => n.id),
+          )
+        }}
+        onEdgeContextMenu={(e, w) => {
+          e.preventDefault()
+          open({ x: e.clientX, y: e.clientY }, '', w)
+        }}
+        onNodeDragStop={endDrag}
+        onSelectionDragStop={endDrag}
+        onConnectStart={(_, info) => {
+          cancelled.current = false
+          setStarting(info.nodeId ?? '')
+        }}
+        onReconnectStart={(_, w) => {
+          cancelled.current = false
+          setStarting(w.source)
+        }}
+        onReconnectEnd={() => setStarting('')}
         forceColorMode={theme}
         onInit={(api) => {
-          flow.current = api
+          setFlow(api)
           setZoom(api.getZoom())
         }}
         fitView={!view.viewport}
@@ -441,7 +706,8 @@ export function PolicyFlow({
         minZoom={0.15}
         maxZoom={2}
         deleteKeyCode={null}
-        multiSelectionKeyCode={null}
+        multiSelectionKeyCode={['Control', 'Meta']}
+        selectionKeyCode="Shift"
         onNodesChange={(changes) => {
           const resized = changes.getByType('dimensions')
           if (resized.length) {
@@ -454,28 +720,63 @@ export function PolicyFlow({
               return next
             })
           }
+          const selection = changes.getByType('select')
+          if (selection.length) {
+            setMulti((prev) => {
+              const next = new Set(prev)
+              for (const change of selection) {
+                if (change.selected) next.add(change.id)
+                else next.delete(change.id)
+              }
+              return [...next]
+            })
+            setEdge('')
+          }
           const positions = { ...view.positions }
           let moved = false
           for (const c of changes) {
             if (c.type === 'position' && c.position) {
-              positions[c.id] = c.position
+              let y = c.position.y
+              let distance = 9 / zoom
+              if (changes.getByType('position').length === 1)
+                for (const w of edges) {
+                  const from = w.source === c.id
+                  if (!from && w.target !== c.id) continue
+                  const neighbor = blocks.find((b) => b.id === (from ? w.target : w.source))
+                  if (!neighbor) continue
+                  const anchor = (id: string, src: boolean) => {
+                    const handles =
+                      flow?.getInternalNode(id)?.internals.handleBounds?.[src ? 'source' : 'target']
+                    const h =
+                      handles?.find((h) => h.id === (src ? w.sourceHandle : w.targetHandle)) ??
+                      handles?.[0]
+                    return h ? h.y + h.height / 2 : (measured.get(id)?.height ?? 108) / 2
+                  }
+                  const aligned = neighbor.position.y + anchor(neighbor.id, !from) - anchor(c.id, from)
+                  if (Math.abs(c.position.y - aligned) < distance) {
+                    distance = Math.abs(c.position.y - aligned)
+                    y = aligned
+                  }
+                }
+              positions[c.id] = { ...c.position, y }
               moved = true
             }
           }
-          if (moved) layout({ ...view, positions })
+          if (moved) layout({ ...view, positions }, true, true)
         }}
         onMove={(_, v) => setZoom(v.zoom)}
         onMoveEnd={(event, viewport) => {
           if (event) layout({ ...view, viewport }, false)
         }}
         onPaneClick={() => {
+          setMulti([])
           setEdge('')
           inspect('')
         }}
         onEdgeClick={(_, e) => {
-          if (e.source !== 'interface') {
+          if (e.selectable) {
             setEdge(e.id)
-            inspect(e.source)
+            setMulti([])
           }
         }}
         isValidConnection={(c) =>
@@ -486,29 +787,53 @@ export function PolicyFlow({
             draft.rules.some((r) => r.id === c.source))
         }
         onConnectEnd={(event, state) => {
-          if (!state.fromNode || state.fromHandle?.type !== 'source' || state.toNode || !flow.current)
-            return
+          setStarting('')
+          if (cancelled.current) return
+          if (!state.fromNode || state.fromHandle?.type !== 'source' || state.toNode || !flow) return
           const pointer = 'changedTouches' in event ? event.changedTouches[0] : event
           if (!pointer) return
           const pane = document.elementFromPoint(pointer.clientX, pointer.clientY)
           if (!pane?.closest('.react-flow__pane') || pane.closest('.react-flow__node')) return
-          const point = flow.current.screenToFlowPosition({ x: pointer.clientX, y: pointer.clientY })
+          const point = flow.screenToFlowPosition({ x: pointer.clientX, y: pointer.clientY })
           pick(state.fromNode.id, new DOMRect(pointer.clientX, pointer.clientY, 0, 0), point)
         }}
         onConnect={(c) => {
           setEdge('')
-          connect(c.source, c.target)
+          if (!cancelled.current) connect(c.source, c.target)
         }}
         onReconnect={(old, c) => {
           setEdge('')
-          connect(old.source, c.target)
+          if (!cancelled.current) connect(old.source, c.target)
         }}
         reconnectRadius={14}
         aria-label={t('canvas.title')}
       >
         <Background color="var(--dots)" gap={19} size={1.25} />
       </ReactFlow>
+      {menu && <CanvasMenu key={String(menu.search)} menu={menu} close={() => showMenu(undefined)} />}
       <div className="tf-zoom">
+        <button
+          title={t('canvas.undo')}
+          disabled={!history.past.length}
+          onClick={() => {
+            setMulti([])
+            setEdge('')
+            undo()
+          }}
+        >
+          <Undo2 size={16} />
+        </button>
+        <button
+          title={t('canvas.redo')}
+          disabled={!history.future.length}
+          onClick={() => {
+            setMulti([])
+            setEdge('')
+            undo(true)
+          }}
+        >
+          <Redo2 size={16} />
+        </button>
         <button title={t('canvas.zoomOut')} onClick={() => void zoomBy(false)}>
           <Minus size={16} />
         </button>
@@ -525,20 +850,14 @@ export function PolicyFlow({
         >
           <Scan size={17} />
         </button>
-        <button
-          title={t('canvas.arrange')}
-          onClick={() => {
-            const nodes = view.nodes.slice()
-            layout({ nodes, positions: {} })
-            requestAnimationFrame(fitAll)
-          }}
-        >
+        <button title={t('canvas.arrange')} onClick={arrange}>
           <LayoutGrid size={16} />
         </button>
-        {edge && edges.some((e) => e.id === edge) && (
+        {edge && edges.some((e) => e.id === edge && e.selectable) && (
           <button
             onClick={() => {
-              connect(edge.split(':')[0], '')
+              const w = edges.find((w) => w.id === edge)
+              if (w?.selectable) disconnect(w)
               setEdge('')
             }}
           >

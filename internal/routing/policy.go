@@ -31,6 +31,8 @@ type Point struct {
 }
 
 type Layout struct {
+	Bends map[string][]Point `json:"bends,omitempty"`
+
 	Nodes     []string         `json:"nodes"` // library nodes on the canvas, including unused ones
 	Positions map[string]Point `json:"positions"`
 	Viewport  *struct {
@@ -55,6 +57,7 @@ func Valid(issues []Issue) bool {
 	return true
 }
 
+var wirePattern = regexp.MustCompile("^[a-zA-Z0-9_:/-]{1,240}$")
 var idPattern = regexp.MustCompile("^[a-zA-Z0-9_-]{1,64}$")
 var namePattern = regexp.MustCompile(`^[\pL\pN][\pL\pN _.-]{0,47}$`)
 
@@ -118,6 +121,19 @@ func CheckShape(p Policy, l Layout) bool {
 	}
 	if len(p.References()) > 512 {
 		return false
+	}
+	if len(l.Bends) > 2048 {
+		return false
+	}
+	for key, points := range l.Bends {
+		if !wirePattern.MatchString(key) || len(points) > 16 {
+			return false
+		}
+		for _, point := range points {
+			if !inBounds(point) {
+				return false
+			}
+		}
 	}
 	for k, v := range l.Positions {
 		if !objects[k] || !inBounds(v) {

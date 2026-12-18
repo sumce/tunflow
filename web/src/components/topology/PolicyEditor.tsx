@@ -1,3 +1,4 @@
+import { record, rewind, references, rewrite, uid, type History } from './editing'
 import { pathNames } from './paths'
 import {
   AlertTriangle,
@@ -51,6 +52,7 @@ type Props = {
 // Preserve unsaved input across navigation in this tab. Always re-read
 // runtime state and the authoritative version from the controller.
 type Edit = { doc: PolicyDocument; selected: string; dirty: boolean }
+const histories = new Map<string, History>()
 const edits = new Map<string, Edit>()
 type Status = 'saving' | 'checking' | 'applying' | 'waiting' | ''
 const errorCodes = [
@@ -68,6 +70,19 @@ const errorCodes = [
 export function PolicyEditor({ item, items, library, choose, create, reload }: Props) {
   const { t } = useI18n()
   const { id } = item
+  const [history, setHistory] = useState<History>(() => {
+    const h = histories.get(id) ?? { past: [], future: [] }
+
+    return h
+  })
+  const dragging = useRef(false)
+  useEffect(() => {
+    histories.set(id, history)
+  }, [id, history])
+  const resetHistory = useCallback(() => {
+    setHistory({ past: [], future: [] })
+    dragging.current = false
+  }, [])
   const [doc, setDoc] = useState<PolicyDocument>()
   const [picker, setPicker] = useState<PickerState>()
   const [focus, focusRule] = useState('')
@@ -93,6 +108,7 @@ export function PolicyEditor({ item, items, library, choose, create, reload }: P
         if (ignore) return
         const cached = edits.get(id)
         if (cached?.dirty && cached.doc.version !== fresh.version) setFailure(t('canvas.stale_policy'))
+        if (cached && !cached.dirty && cached.doc.version !== fresh.version) resetHistory()
         if (cached) inspect(cached.selected)
         setDirty(cached?.dirty ?? false)
         if (cached?.dirty) {
@@ -109,7 +125,7 @@ export function PolicyEditor({ item, items, library, choose, create, reload }: P
     return () => {
       ignore = true
     }
-  }, [id, t, errorText])
+  }, [id, t, errorText, resetHistory])
 
   useEffect(() => {
     if (doc) edits.set(id, { doc, selected, dirty })
@@ -124,7 +140,11 @@ export function PolicyEditor({ item, items, library, choose, create, reload }: P
 
   useEffect(() => {
     const close = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (
+        e.key === 'Escape' &&
+        !e.defaultPrevented &&
+        !document.querySelector('[role=dialog],.tf-cmenu')
+      ) {
         inspect('')
         setReview(false)
       }
@@ -168,6 +188,7 @@ export function PolicyEditor({ item, items, library, choose, create, reload }: P
     if (dirty && !window.confirm(t('canvas.unsavedHint'))) return
     void run('waiting', async () => {
       replace(await policyRequest(id, 'read'))
+      resetHistory()
       inspect('')
       await reload()
     })
@@ -231,9 +252,34 @@ export function PolicyEditor({ item, items, library, choose, create, reload }: P
       })
     )
   }
+  const undo = (redo = false) => {
+    if (locked.current || dragging.current) return
+    const result = rewind(history, doc, redo)
+    if (!result) return
+    const { snapshot, history: updated } = result
+    setHistory(updated)
+    setDoc({ ...doc, ...snapshot, issues: [] })
+    setMessage('')
+    setDirty(true)
+    focusRule('')
+    inspect('')
+  }
   const edit = (next: Policy, nextLayout = layout) => {
     if (locked.current) return
-    setDoc({ ...doc, draft: next, layout: nextLayout, issues: [] })
+    setHistory((current) => record(current, doc))
+    const keys = new Set([
+      'interface',
+      'default',
+      ...next.rules.map((r) => r.id),
+      ...targets(next),
+      ...nextLayout.nodes,
+      ...(next.groups ?? []).flatMap((g) => [g.id, ...g.members]),
+      ...(next.chains ?? []).flatMap((c) => [c.id, ...c.hops]),
+    ])
+    const positions = Object.fromEntries(
+      Object.entries(nextLayout.positions).filter(([id]) => keys.has(id)),
+    )
+    setDoc({ ...doc, draft: next, layout: { ...nextLayout, positions }, issues: [] })
     setMessage('')
     setDirty(true)
   }
@@ -265,11 +311,21 @@ export function PolicyEditor({ item, items, library, choose, create, reload }: P
   const connect = (source: string, target: string) => assign(draft, source, target)
   const select = (target: string, reuse?: Published) => {
     if (!picker) return
+    if (picker.source.startsWith('replace/')) {
+      const old = picker.source.slice(8)
+      if (isNode(target) && target !== old) {
+        const changed = rewrite(doc, [old], target)
+        edit(changed.draft, changed.layout)
+        inspect(target)
+      }
+      setPicker(undefined)
+      return
+    }
     const base = reuse ? { ...draft, groups: [...(draft.groups ?? []), reuse.group] } : draft
     assign(base, picker.source, target, picker.hop, picker.point)
     setPicker(undefined)
   }
-  const addObject = (kind: NewObject) => {
+  const addObject = (kind: NewObject, point?: Point) => {
     const key = kind + ':' + crypto.getRandomValues(new Uint32Array(2)).join('_')
     const base: Policy =
       kind === 'group'
@@ -293,7 +349,7 @@ export function PolicyEditor({ item, items, library, choose, create, reload }: P
             ],
           }
     if (picker) assign(base, picker.source, key, picker.hop, picker.point)
-    else edit(base)
+    else edit(base, point ? { ...layout, positions: { ...layout.positions, [key]: point } } : layout)
     setPicker(undefined)
     inspect(key)
   }
@@ -305,35 +361,27 @@ export function PolicyEditor({ item, items, library, choose, create, reload }: P
     edit(draft, { ...layout, nodes, positions })
     inspect(point ? '' : 'library')
   }
-  const remove = () => {
-    const count =
-      draft.rules.filter((r) => r.nodeId === selected).length +
-      Number(draft.defaultNodeId === selected) +
-      (draft.chains?.filter((c) => c.hops.includes(selected)).length ?? 0)
-    if (count && !window.confirm(t('canvas.removeHint', { count }))) return
-    const positions = { ...layout.positions }
-    delete positions[selected]
-    edit(
-      {
-        ...draft,
-        groups: draft.groups?.filter((g) => g.id !== selected),
-        chains: draft.chains
-          ?.filter((c) => c.id !== selected)
-          .map((c) =>
-            c.hops.includes(selected) ? { ...c, hops: c.hops.map((h) => (h === selected ? '' : h)) } : c,
-          ),
-        rules: draft.rules
-          .filter((r) => r.id !== selected)
-          .map((r) => (r.nodeId === selected ? { ...r, nodeId: '' } : r)),
-        defaultNodeId: draft.defaultNodeId === selected ? '' : draft.defaultNodeId,
-      },
-      { ...layout, positions, nodes: layout.nodes.filter((n) => n !== selected) },
-    )
+  const removeMany = (ids: string[], replace = false) => {
+    const chosen = ids.filter((x) => x !== 'interface' && x !== 'default' && x !== 'library')
+    if (!chosen.length) return
+    const refs = references(draft, chosen, t('canvas.default'))
+    if (refs.length && !window.confirm(t('canvas.affected') + '\n' + refs.join(' · '))) return
+    if (replace) {
+      pick('replace/' + chosen[0])
+      return
+    }
+    const changed = rewrite(doc, chosen)
+    edit(changed.draft, changed.layout)
     inspect('')
+    focusRule('')
   }
-  const addRule = () => {
-    const key = 'r_' + crypto.getRandomValues(new Uint32Array(2)).join('_')
-    edit({ ...draft, rules: [...draft.rules, { id: key, direction: 'source', cidr: '', nodeId: '' }] })
+  const remove = () => removeMany([selected])
+  const addRule = (point?: Point, direction: Policy['rules'][number]['direction'] = 'source') => {
+    const key = uid('r_')
+    edit(
+      { ...draft, rules: [...draft.rules, { id: key, direction, cidr: '', nodeId: '' }] },
+      point ? { ...layout, positions: { ...layout.positions, [key]: point } } : layout,
+    )
     inspect('')
     focusRule(key)
   }
@@ -355,6 +403,7 @@ export function PolicyEditor({ item, items, library, choose, create, reload }: P
       if (action === 'apply') {
         setBusy('applying')
         const committed = await policyRequest(id, 'apply', next)
+        resetHistory()
         replace({ ...committed, published: doc.published })
         await refresh()
         await reload()
@@ -387,6 +436,7 @@ export function PolicyEditor({ item, items, library, choose, create, reload }: P
         published: doc.published,
         groupStatus: doc.groupStatus,
       })
+      resetHistory()
       inspect('')
     })
   }
@@ -472,7 +522,7 @@ export function PolicyEditor({ item, items, library, choose, create, reload }: P
               <Plus size={17} />
             </button>
             <i />
-            <button className="tf-tool" onClick={addRule} title={t('canvas.addRule')}>
+            <button className="tf-tool" onClick={() => addRule()} title={t('canvas.addRule')}>
               <ListPlus size={18} />
               <span>{t('canvas.addRule')}</span>
             </button>
@@ -630,8 +680,14 @@ export function PolicyEditor({ item, items, library, choose, create, reload }: P
           <PolicyFlow
             {...{ doc, selected, library, inspect, connect, issue, pick, patchRule, focus, focusRule }}
             dropNode={pin}
-            layout={(next, moved = true) => {
+            {...{ edit, removeMany, addObject, addRule, undo, history }}
+            endDrag={() => {
+              dragging.current = false
+            }}
+            layout={(next, moved = true, drag = false) => {
               if (!locked.current) {
+                if (moved && (!drag || !dragging.current)) setHistory((current) => record(current, doc))
+                if (drag) dragging.current = true
                 setDoc((prev) => prev && { ...prev, layout: next })
                 if (moved) setDirty(true)
               }

@@ -72,6 +72,7 @@ export function traceRoute(id: string, source: string, destination: string, ingr
 }
 export type Point = { x: number; y: number }
 export type Layout = {
+  bends?: Record<string, Point[]>
   nodes: string[]
   positions: Record<string, Point>
   viewport?: Point & { zoom: number }

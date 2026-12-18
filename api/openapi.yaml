@@ -1926,6 +1926,20 @@ components:
           uniqueItems: true
           description: Pinned library IDs. Referenced members and targets are protected independently.
           items: { type: string }
+        bends:
+          type: object
+          description: Ordered orthogonal waypoints by edge ID. Layout only.
+          maxProperties: 2048
+          additionalProperties:
+            type: array
+            maxItems: 16
+            items:
+              type: object
+              additionalProperties: false
+              required: [x, y]
+              properties:
+                x: { type: number, minimum: -1000000, maximum: 1000000 }
+                y: { type: number, minimum: -1000000, maximum: 1000000 }
         positions:
           type: object
           description: Keyed by interface, default, rule ID or stable target ID

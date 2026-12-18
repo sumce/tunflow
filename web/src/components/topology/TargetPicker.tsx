@@ -61,6 +61,7 @@ export function TargetPicker({ policy, library, published, picker, close, select
   const [query, search] = useState('')
   const list = useRef<HTMLDivElement>(null)
   const { source, hop, anchor } = picker
+  const nodesOnly = source.startsWith('replace/') || source.startsWith('member/')
   const hopOnly = hop !== undefined
   const selected = hopOnly
     ? policy.chains?.find((c) => c.id === source)?.hops[hop]
@@ -94,12 +95,14 @@ export function TargetPicker({ policy, library, published, picker, close, select
           node: false,
         }))),
     ...library.map((n) => ({ id: n.id, Icon: Globe2, detail: origin(n, t), node: true })),
-  ].filter((o) => matches(name(o.id), o.detail))
-  const imports = published?.filter(
-    (x) =>
-      matches(x.interfaceName, x.group.name, t(`canvas.${x.group.mode}`)) &&
-      !policy.groups?.some((g) => g.id === x.group.id),
-  )
+  ].filter((o) => (!nodesOnly || o.node) && matches(name(o.id), o.detail))
+  const imports = nodesOnly
+    ? []
+    : published?.filter(
+        (x) =>
+          matches(x.interfaceName, x.group.name, t(`canvas.${x.group.mode}`)) &&
+          !policy.groups?.some((g) => g.id === x.group.id),
+      )
   const left = anchor ? Math.min(window.innerWidth - 416, Math.max(12, anchor.left)) : undefined
   const top = anchor
     ? Math.min(
@@ -206,11 +209,16 @@ export function TargetPicker({ policy, library, published, picker, close, select
             {!options.length && !imports?.length && <p>{t('canvas.noMatches')}</p>}
           </div>
           <div className="tf-target-actions">
-            <button className="tf-tool" onClick={() => create('group')}>
+            <button
+              hidden={nodesOnly}
+              disabled={nodesOnly}
+              className="tf-tool"
+              onClick={() => create('group')}
+            >
               <Layers size={15} />
               {t('canvas.addGroup')}
             </button>
-            {!hopOnly && (
+            {!nodesOnly && !hopOnly && (
               <button className="tf-tool" onClick={() => create('chain')}>
                 <Link2 size={15} />
                 {t('canvas.addChain')}

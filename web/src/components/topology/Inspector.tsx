@@ -59,6 +59,8 @@ export function Inspector({
 }: Props) {
   const { t } = useI18n()
   const [query, setQuery] = useState('')
+  const [activeSet, chooseSet] = useState('')
+  const [kind, chooseKind] = useState<SetKind>('domain-set')
   const { draft, layout } = doc
   const i = draft.rules.findIndex((r) => r.id === selected)
   const rule = draft.rules[i]
@@ -97,7 +99,7 @@ export function Inspector({
     rules.splice(i + step, 0, rule)
     change({ ...draft, rules })
   }
-  const set = rule && draft.sets?.find((x) => x.id === rule.value)
+  const set = draft.sets?.find((x) => x.id === (rule?.value ?? activeSet))
   const sourceLinks = (
     <>
       <Link to="/nodes">{t('canvas.addNode')}</Link>
@@ -321,60 +323,7 @@ export function Inspector({
           )}
           {rule && setKinds.includes(rule.direction as SetKind) && (
             <section className="tf-fields">
-              {set && (
-                <>
-                  <input
-                    aria-label={t('canvas.newSet')}
-                    value={set.name}
-                    maxLength={48}
-                    onChange={(e) =>
-                      change({
-                        ...draft,
-                        sets: draft.sets?.map((s) => (s === set ? { ...s, name: e.target.value } : s)),
-                      })
-                    }
-                  />
-                  <label>
-                    {t('canvas.setEntries')}
-                    <textarea
-                      rows={6}
-                      spellCheck={false}
-                      value={set.entries.join('\n')}
-                      onChange={(e) =>
-                        change({
-                          ...draft,
-                          sets: draft.sets?.map((s) =>
-                            s === set ? { ...s, entries: e.target.value.split('\n') } : s,
-                          ),
-                        })
-                      }
-                    />
-                  </label>
-                  <p>{t('canvas.setHelp')}</p>
-                  <button
-                    className="tf-tool destructive"
-                    onClick={() => {
-                      if (
-                        window.confirm(
-                          t('canvas.removeSet') +
-                            ' · ' +
-                            set.name +
-                            ' (' +
-                            draft.rules.filter((r) => r.value === set.id).length +
-                            ')',
-                        )
-                      )
-                        change({
-                          ...draft,
-                          sets: draft.sets?.filter((s) => s !== set),
-                          rules: draft.rules.map((r) => (r.value === set.id ? { ...r, value: '' } : r)),
-                        })
-                    }}
-                  >
-                    {t('canvas.removeSet')}
-                  </button>
-                </>
-              )}
+              {set && <SetFields set={set} draft={draft} change={change} />}
               <button
                 className="tf-tool outlined"
                 onClick={() => {
@@ -452,6 +401,72 @@ export function Inspector({
                 <p>{t('canvas.dnsHelp')}</p>
                 <p>{t('canvas.protocolHelp')}</p>
               </section>
+              <section className="tf-fields">
+                <h3>{t('canvas.collections')}</h3>
+                <select
+                  aria-label={t('canvas.collections')}
+                  value={set?.id ?? ''}
+                  onChange={(e) => chooseSet(e.target.value)}
+                >
+                  <option value="">{t('canvas.newSet')}</option>
+                  {draft.sets?.map((s) => (
+                    <option value={s.id} key={s.id}>
+                      {s.name} · {t(s.kind === 'device' ? 'canvas.deviceSet' : `canvas.${s.kind}`)}
+                    </option>
+                  ))}
+                </select>
+                {set ? (
+                  <>
+                    <SetFields set={set} draft={draft} change={change} />
+                    {issue(set.id) && <p role="alert">{issue(set.id)}</p>}
+                    <p>
+                      {t('canvas.references')} · {draft.rules.filter((r) => r.value === set.id).length}
+                    </p>
+                    {draft.rules.map((r, i) =>
+                      r.value === set.id ? (
+                        <button key={r.id} className="tf-member-link" onClick={() => inspect(r.id)}>
+                          {t('canvas.rule')} {i + 1} → {name(r.nodeId)}
+                        </button>
+                      ) : null,
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <select
+                      value={kind}
+                      aria-label={t('canvas.setType')}
+                      onChange={(e) => chooseKind(e.target.value as SetKind)}
+                    >
+                      {setKinds.map((k) => (
+                        <option key={k} value={k}>
+                          {t(k === 'device' ? 'canvas.deviceSet' : `canvas.${k}`)}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      className="tf-tool outlined"
+                      onClick={() => {
+                        const id = uid('set:')
+                        change({
+                          ...draft,
+                          sets: [
+                            ...(draft.sets ?? []),
+                            {
+                              id,
+                              kind,
+                              name: t('canvas.newSet') + ' ' + ((draft.sets?.length ?? 0) + 1),
+                              entries: [],
+                            },
+                          ],
+                        })
+                        chooseSet(id)
+                      }}
+                    >
+                      {t('canvas.newSet')}
+                    </button>
+                  </>
+                )}
+              </section>
               <p>{t('canvas.scope')}</p>
               <Link to="/interfaces">{t('nav.interfaces')}</Link>
             </>
@@ -473,5 +488,71 @@ export function Inspector({
         </>
       )}
     </aside>
+  )
+}
+
+function SetFields({
+  set,
+  draft,
+  change,
+}: {
+  set: NonNullable<Policy['sets']>[number]
+  draft: Policy
+  change: Props['change']
+}) {
+  const { t } = useI18n()
+  return (
+    <>
+      <input
+        aria-label={t('canvas.newSet')}
+        value={set.name}
+        maxLength={48}
+        onChange={(e) =>
+          change({
+            ...draft,
+            sets: draft.sets?.map((s) => (s === set ? { ...s, name: e.target.value } : s)),
+          })
+        }
+      />
+      <label>
+        {t('canvas.setEntries')}
+        <textarea
+          rows={6}
+          spellCheck={false}
+          value={set.entries.join('\n')}
+          onChange={(e) =>
+            change({
+              ...draft,
+              sets: draft.sets?.map((s) =>
+                s === set ? { ...s, entries: e.target.value.split('\n') } : s,
+              ),
+            })
+          }
+        />
+      </label>
+      <p>{t('canvas.setHelp')}</p>
+      <button
+        className="tf-tool destructive"
+        onClick={() => {
+          if (
+            window.confirm(
+              t('canvas.removeSet') +
+                ' · ' +
+                set.name +
+                ' (' +
+                draft.rules.filter((r) => r.value === set.id).length +
+                ')',
+            )
+          )
+            change({
+              ...draft,
+              sets: draft.sets?.filter((s) => s !== set),
+              rules: draft.rules.map((r) => (r.value === set.id ? { ...r, value: '' } : r)),
+            })
+        }}
+      >
+        {t('canvas.removeSet')}
+      </button>
+    </>
   )
 }

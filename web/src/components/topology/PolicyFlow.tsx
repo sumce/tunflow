@@ -957,7 +957,16 @@ export function PolicyFlow({
     }
   })
   for (const b of blocks) if (hiddenBy.has(b.id)) b.hidden = true
+  const obstacles = blocks
+    .filter((b) => !b.hidden)
+    .map((b) => ({
+      id: b.id,
+      ...b.position,
+      width: b.measured?.width ?? (mobile ? 218 : 244),
+      height: b.measured?.height ?? (mobile ? 120 : 108),
+    }))
   for (const w of edges) {
+    if (w.data) w.data.obstacles = obstacles
     const a = hiddenBy.get(w.source),
       b = hiddenBy.get(w.target)
     if (a && a === b) {

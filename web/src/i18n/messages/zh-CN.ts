@@ -630,6 +630,8 @@ export const zhCN = {
   'canvas.opsIdle': "暂无已校验的可用版本",
   'canvas.opsInterval': "间隔须为 0 或 5 至 43200 分钟。",
   'canvas.coreList': "可用版本",
+  'canvas.collections': "接口集合",
+  'canvas.setType': "集合类型",
   'canvas.addRule': "添加规则",
   'canvas.addNode': "添加节点",
   'canvas.library': "节点库",

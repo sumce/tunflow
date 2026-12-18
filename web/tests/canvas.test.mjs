@@ -66,3 +66,14 @@ test('template instances copy group and chain definitions but retain node refere
   assert.deepEqual(b.draft.groups[2].members, ['B', 'C'])
   assert.equal(b.frame.input, second.id)
 })
+
+import { autoPath } from '../src/components/topology/editing.ts'
+test('cross-column wires avoid intervening cards without writing draft bends', () => {
+  const a = { x: 0, y: 50 },
+    b = { x: 480, y: 50 }
+  const obstacles = [{ id: 'other', x: 110, y: 0, width: 240, height: 108 }]
+  const detour = autoPath(a, b, 'one', 'two', obstacles)
+  assert.ok(detour.center.y < 0 || detour.center.y > 108)
+  assert.equal(autoPath(a, b, 'one', 'other', obstacles).path, 'M 0,50 H 480')
+  assert.equal(autoPath(a, b, 'one', 'two', []).path, 'M 0,50 H 480')
+})

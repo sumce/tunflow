@@ -49,13 +49,11 @@ export function rewrite({ draft: p, layout: l }: Snapshot, ids: string[], replac
     ...p,
     defaultNodeId: map(p.defaultNodeId),
     rules: p.rules.filter(retain).map((r) => ({ ...r, nodeId: map(r.nodeId) })),
-    groups: p.groups
-      ?.filter(retain)
-      .map((g) => ({
-        ...g,
-        members: [...new Set(g.members.map(map).filter(Boolean))],
-        selected: g.selected ? map(g.selected) : undefined,
-      })),
+    groups: p.groups?.filter(retain).map((g) => ({
+      ...g,
+      members: [...new Set(g.members.map(map).filter(Boolean))],
+      selected: g.selected ? map(g.selected) : undefined,
+    })),
     chains: p.chains?.filter(retain).map((c) => ({ ...c, hops: c.hops.map(map) })),
   }
   const positions = Object.fromEntries(Object.entries(l.positions).filter(([id]) => keep(id)))
@@ -79,4 +77,54 @@ export function pathThrough(a: Point, b: Point, points: Point[]) {
     return path + ' H ' + (last.x + 16) + ' V ' + y + ' H ' + (b.x - 16) + ' V ' + b.y + ' H ' + b.x
   }
   return path + ' H ' + (last.x + b.x) / 2 + ' V ' + b.y + ' H ' + b.x
+}
+
+export type Obstacle = Point & { id: string; width: number; height: number }
+
+// A long edge may skip one or more columns. Leave the ordinary straight or
+// midpoint path alone unless a card covers it. Detours are derived at render
+// time and never stored as manual waypoints in the user’s draft.
+export function autoPath(a: Point, b: Point, source: string, target: string, obstacles: Obstacle[]) {
+  // Keep cross-column elbows separate from a short hop in the same gutter.
+  const offset = b.x - a.x > 360 && a.y !== b.y ? Math.sign(a.y - b.y) * 16 : 0
+  const x = (a.x + b.x) / 2 + offset,
+    y = (a.y + b.y) / 2
+  const normal = {
+    path: offset
+      ? 'M ' + a.x + ',' + a.y + ' H ' + x + ' V ' + b.y + ' H ' + b.x
+      : pathThrough(a, b, []),
+    center: { x, y },
+  }
+  if (b.x - a.x < 42) return normal
+  const start = a.x + 16,
+    end = b.x - 16
+  let blocked = false
+  const spans: { top: number; bottom: number }[] = []
+  for (const box of obstacles) {
+    if (box.id === source || box.id === target || box.x >= b.x || box.x + box.width <= a.x) continue
+    const left = box.x - 7,
+      right = box.x + box.width + 7,
+      top = box.y - 9,
+      bottom = box.y + box.height + 9
+    if (
+      (left < x && top < a.y && a.y < bottom) ||
+      (right > x && top < b.y && b.y < bottom) ||
+      (left < x && x < right && top < Math.max(a.y, b.y) && bottom > Math.min(a.y, b.y))
+    )
+      blocked = true
+    if (right > start && left < end) spans.push({ top, bottom })
+  }
+  if (!blocked) return normal
+  spans.sort((u, v) => u.top - v.top)
+  let low = y,
+    high = y
+  for (const s of spans) if (s.top < high && s.bottom > high) high = s.bottom
+  for (let i = spans.length - 1; i >= 0; i--)
+    if (spans[i].top < low && spans[i].bottom > low) low = spans[i].top
+  const lane = y - low < high - y ? low : high
+  return {
+    path:
+      'M ' + a.x + ',' + a.y + ' H ' + start + ' V ' + lane + ' H ' + end + ' V ' + b.y + ' H ' + b.x,
+    center: { x, y: lane },
+  }
 }

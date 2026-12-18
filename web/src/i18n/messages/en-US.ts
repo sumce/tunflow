@@ -650,6 +650,8 @@ export const enUS: Record<MessageKey, string> = {
   'canvas.opsIdle': "No verified versions available",
   'canvas.opsInterval': "Use 0 or 5 to 43200 minutes.",
   'canvas.coreList': "Available versions",
+  'canvas.collections': "Interface sets",
+  'canvas.setType': "Set type",
   'canvas.addRule': "Add rule",
   'canvas.addNode': "Add exit",
   'canvas.library': "Node library",

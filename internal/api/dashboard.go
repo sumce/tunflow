@@ -189,7 +189,7 @@ func (h *handler) currentExitLabel(ctx context.Context, item iface.Interface) (s
 				}
 				if h.nodes != nil {
 					if node, found, err := h.nodes.GetNode(ctx, status.Current); err == nil && found {
-						label += " 路 " + node.Name
+						label += " \u00b7 " + node.Name
 					}
 				}
 				break

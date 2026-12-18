@@ -11,7 +11,7 @@
 | 单接口试用 | 一个来源 IPv4 的 TCP 流量，一个节点或手动 SOCKS5。支持切换保护和诊断 | [试用指南](getting-started.md) · [Spike 004](spikes/004-interface-switch.md) |
 | 订阅、节点与打包 | 多订阅、手动刷新和添加节点、去重、实测延迟、OpenWrt x86_64 APK | [打包说明](../openwrt/README.md) |
 
-当前画布是静态预览。Mihomo 多 Listener 和子规则已有[独立实验](spikes/001-tun-runtime.md)，产品仍缺少把画布应用到真实接口的完整流程。以下工作按用户能完成的任务排序。
+当前分支已实现 P0 原生接口与画布。[Spike 005](spikes/005-canvas.md) 记录浏览器改接、OpenWrt 多接口转发与提交失败回滚。物理设备和 LuCI 页面验收仍待完成。
 
 ## P0 · 画布编排与虚拟出口
 

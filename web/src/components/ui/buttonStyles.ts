@@ -13,7 +13,7 @@ const BASE_STYLES =
   'inline-flex shrink-0 items-center justify-center gap-2 rounded-lg font-medium transition-colors focus-ring disabled:pointer-events-none disabled:opacity-55'
 
 const VARIANT_STYLES: Record<ButtonVariant, string> = {
-  primary: 'bg-accent text-accent-contrast hover:bg-accent-strong',
+  primary: 'bg-[var(--primary)] text-[var(--on-primary)] hover:brightness-110',
   secondary:
     'border border-border bg-surface-2/70 text-foreground hover:border-border-strong hover:bg-surface-2',
   ghost: 'text-muted hover:bg-surface-2 hover:text-foreground',

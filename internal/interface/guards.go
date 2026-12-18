@@ -92,7 +92,8 @@ func (m *Manager) releaseNodeGuards(owner string, nodeIDs []string) {
 			WHERE id = ?
 			  AND NOT EXISTS (SELECT 1 FROM node_sources ns WHERE ns.node_id = nodes.id)
 			  AND NOT EXISTS (SELECT 1 FROM interfaces i WHERE i.exit_mode = 'node' AND i.node_id = nodes.id)
-			  AND NOT EXISTS (SELECT 1 FROM node_guards g WHERE g.node_id = nodes.id)`, nodeID); err != nil {
+			  AND NOT EXISTS (SELECT 1 FROM policy_nodes p WHERE p.node_id = nodes.id)
+		  AND NOT EXISTS (SELECT 1 FROM node_guards g WHERE g.node_id = nodes.id)`, nodeID); err != nil {
 			m.logger.Warn("interface failed to clean an orphan node", "interface_id", owner, "error", err)
 		}
 	}

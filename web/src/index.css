@@ -79,66 +79,62 @@
 
 :root {
   color-scheme: light;
-
-  --background: #f3f6fb;
-  --surface: #ffffff;
-  --surface-2: #eef3f9;
+  --background: #e7ebf1;
+  --canvas: #f8f9fb;
+  --surface: #fff;
+  --surface-2: #eef2f7;
   --surface-3: #e4ebf4;
-  --border: #d9e2ee;
-  --border-strong: #bfcddf;
-  --foreground: #0c1626;
-  --muted: #52627a;
-  --faint: #6b7a90;
-
-  --accent: #0e7490;
-  --accent-strong: #155e75;
-  --accent-contrast: #ffffff;
-  --accent-soft: rgb(8 145 178 / 0.09);
-  --indigo: #4f46e5;
-  --indigo-soft: rgb(79 70 229 / 0.08);
-  --success: #047857;
-  --success-soft: rgb(5 150 105 / 0.1);
-  --warning: #b45309;
-  --warning-soft: rgb(217 119 6 / 0.1);
-  --danger: #be123c;
-  --danger-soft: rgb(225 29 72 / 0.08);
-
-  --ambient-accent: rgb(8 145 178 / 0.1);
-  --ambient-indigo: rgb(79 70 229 / 0.08);
-  --grid-line: rgb(15 23 42 / 0.045);
+  --border: #cbd3de;
+  --border-strong: #b3bfce;
+  --foreground: #1b2432;
+  --muted: #5b6676;
+  --faint: #626e7d;
+  --primary: #1e3a5f;
+  --on-primary: #f7f9fc;
+  --accent: #006f69;
+  --accent-strong: #006f69;
+  --accent-contrast: #fff;
+  --accent-soft: #e0f3f0;
+  --indigo: #465897;
+  --indigo-soft: #e9edfb;
+  --success: #265e42;
+  --success-soft: #e3f3eb;
+  --warning: #865500;
+  --warning-soft: #fff2d9;
+  --danger: #a3342a;
+  --danger-soft: #ffe9e6;
+  --focus: #1e3a5f;
+  --nav-current: #fff;
 }
-
 .dark {
   color-scheme: dark;
-
-  --background: #060b15;
-  --surface: #0b1322;
-  --surface-2: #101a2c;
-  --surface-3: #152238;
-  --border: #1b2940;
-  --border-strong: #2a3d5e;
-  --foreground: #e8effa;
-  --muted: #94a5bf;
-  --faint: #7b8ca6;
-
-  --accent: #22d3ee;
-  --accent-strong: #67e8f9;
-  --accent-contrast: #052c36;
-  --accent-soft: rgb(34 211 238 / 0.1);
-  --indigo: #818cf8;
-  --indigo-soft: rgb(129 140 248 / 0.12);
-  --success: #34d399;
-  --success-soft: rgb(52 211 153 / 0.12);
-  --warning: #fbbf24;
-  --warning-soft: rgb(251 191 36 / 0.12);
-  --danger: #fb7185;
-  --danger-soft: rgb(251 113 133 / 0.12);
-
-  --ambient-accent: rgb(34 211 238 / 0.11);
-  --ambient-indigo: rgb(99 102 241 / 0.12);
-  --grid-line: rgb(148 163 184 / 0.06);
+  --background: #101722;
+  --canvas: #202c3b;
+  --surface: #16202e;
+  --surface-2: #233346;
+  --surface-3: #2f4054;
+  --border: #394b60;
+  --border-strong: #526980;
+  --foreground: #e6ebf2;
+  --muted: #9aa7b8;
+  --faint: #a3afc0;
+  --primary: #3e6b9e;
+  --on-primary: #f5f8fc;
+  --accent: #8bdacc;
+  --accent-strong: #8bdacc;
+  --accent-contrast: #101722;
+  --accent-soft: #193d42;
+  --indigo: #bac5ff;
+  --indigo-soft: #2a3555;
+  --success: #83c7a2;
+  --success-soft: #18342a;
+  --warning: #e6b96d;
+  --warning-soft: #413723;
+  --danger: #e99b90;
+  --danger-soft: #3d2830;
+  --focus: #7fa6cb;
+  --nav-current: #2a3b53;
 }
-
 @layer base {
   *,
   ::before,
@@ -159,37 +155,6 @@
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-  }
-
-  /* Restrained network-tool ambience: faint grid plus two soft accent glows. */
-  body::before {
-    content: "";
-    position: fixed;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
-    background-image:
-      radial-gradient(56rem 38rem at 88% -10%, var(--ambient-accent), transparent 68%),
-      radial-gradient(46rem 34rem at -8% 106%, var(--ambient-indigo), transparent 66%),
-      linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
-      linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
-    background-size:
-      auto,
-      auto,
-      44px 44px,
-      44px 44px;
-    -webkit-mask-image: linear-gradient(
-      to bottom,
-      rgb(0 0 0 / 0.95),
-      rgb(0 0 0 / 0.55) 55%,
-      rgb(0 0 0 / 0.25)
-    );
-    mask-image: linear-gradient(
-      to bottom,
-      rgb(0 0 0 / 0.95),
-      rgb(0 0 0 / 0.55) 55%,
-      rgb(0 0 0 / 0.25)
-    );
   }
 
   ::selection {
@@ -234,70 +199,4 @@
     border: 3px solid transparent;
     border-radius: 999px;
   }
-}
-
-/* ---------------------------------------------------------------------------
- * React Flow (topology schematic) integration
- * Kept unlayered so these rules reliably win over the library theme and
- * utility defaults regardless of CSS import order.
- * ------------------------------------------------------------------------- */
-
-.tf-flow .react-flow,
-.tf-flow .react-flow__background {
-  --xy-background-color: transparent;
-  background-color: transparent;
-}
-
-/* The schematic node component draws its own card. */
-.tf-flow .react-flow__node-schematic {
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-  cursor: default;
-}
-
-/* Handles only anchor edges; they are intentionally invisible. */
-.tf-flow .react-flow__handle.tf-handle {
-  width: 4px;
-  height: 4px;
-  min-width: 4px;
-  min-height: 4px;
-  border: 0;
-  background: transparent;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.tf-flow .react-flow__controls {
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  box-shadow: 0 12px 30px -16px rgb(0 0 0 / 0.45);
-}
-
-.tf-flow .react-flow__controls-button {
-  width: 28px;
-  height: 28px;
-  border-bottom-color: var(--border);
-  background: var(--surface);
-  color: var(--muted);
-}
-
-.tf-flow .react-flow__controls-button:hover {
-  background: var(--surface-2);
-  color: var(--foreground);
-}
-
-.tf-flow .react-flow__controls-button:last-child {
-  border-bottom: none;
-}
-
-.tf-flow .react-flow__attribution {
-  background: transparent;
-}
-
-.tf-flow .react-flow__attribution a {
-  color: var(--faint);
 }

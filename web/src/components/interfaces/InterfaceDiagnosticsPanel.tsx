@@ -18,6 +18,8 @@ import { Button } from '../ui/Button'
 import { Panel } from '../ui/Panel'
 
 const CHECK_KEYS: Record<string, MessageKey> = {
+  netifd: 'canvas.netifd',
+  ingress: 'canvas.ingress',
   engine: 'interfaces.diagnostics.check.engine',
   tun: 'interfaces.diagnostics.check.tun',
   policyRule: 'interfaces.diagnostics.check.policyRule',
@@ -67,7 +69,7 @@ function CheckRow({ check }: { check: InterfaceDiagnosticCheck }) {
   const label = labelKey ? t(labelKey) : check.id
   const skippedDetail =
     check.status === 'skipped'
-      ? check.id === 'nodeConnectivity'
+      ? check.id === 'ingress' ? t('canvas.ingressHint') : check.id === 'nodeConnectivity'
         ? t('interfaces.diagnostics.udpSkipped')
         : check.id === 'firewall4'
           ? t('interfaces.diagnostics.firewallSkipped')
@@ -103,12 +105,13 @@ function CheckRow({ check }: { check: InterfaceDiagnosticCheck }) {
 }
 
 type Props = {
+  native: boolean
   diagnostics: InterfaceDiagnostics | null
   busy: boolean
   onDiagnose: () => void
 }
 
-export function InterfaceDiagnosticsPanel({ diagnostics, busy, onDiagnose }: Props) {
+export function InterfaceDiagnosticsPanel({ native, diagnostics, busy, onDiagnose }: Props) {
   const { locale, t } = useI18n()
   const meta = diagnostics ? OVERALL_META[diagnostics.overall] : null
 
@@ -120,7 +123,7 @@ export function InterfaceDiagnosticsPanel({ diagnostics, busy, onDiagnose }: Pro
           <div>
             <h3 className="text-sm font-semibold">{t('interfaces.diagnostics.title')}</h3>
             <p className="mt-1 max-w-2xl text-xs leading-5 text-muted">
-              {t('interfaces.diagnostics.description')}
+              {t(native ? 'canvas.scope' : 'interfaces.diagnostics.description')}
             </p>
           </div>
         </div>
@@ -150,7 +153,7 @@ export function InterfaceDiagnosticsPanel({ diagnostics, busy, onDiagnose }: Pro
               })}
             </span>
           </div>
-          <p className="text-sm leading-6 text-foreground/90">{t(meta.hint)}</p>
+          <p className="text-sm leading-6 text-foreground/90">{t(native && diagnostics.overall === 'healthy' ? 'canvas.ingressHint' : meta.hint)}</p>
           <ul className="grid gap-2 lg:grid-cols-2">
             {diagnostics.checks.map((check) => (
               <CheckRow key={check.id} check={check} />

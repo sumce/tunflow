@@ -2,7 +2,7 @@
 
 **目标体验 · P0**　[设计规范](../DESIGN.md) · [OpenWrt 分工](adr/0005-canvas-and-openwrt.md) · [交付顺序](roadmap.md)
 
-用户在一张画布上为虚拟接口配置出口。每次应用后，都能说清楚哪一条规则会把哪个客户端的新连接送往哪个节点。**验收看实际连接的去向。** alpha.2 的 `/topology` 仍是静态示意，本文定义接下来的行为。
+用户在一张画布上为虚拟接口配置出口。每次应用后，都能说清楚哪一条规则会把哪个客户端的新连接送往哪个节点。**验收看实际连接的去向。** `/topology` 的实际转发结果见 [Spike 005](spikes/005-canvas.md)。
 
 ## 从一条默认连线开始
 
@@ -54,12 +54,12 @@
 
 ## 实现入口
 
-| 现有位置 | 本轮改动方向 |
+| 现有位置 | 实现职责 |
 | --- | --- |
-| [TopologyPage](../web/src/pages/TopologyPage.tsx) 和 [SchematicFlow](../web/src/components/topology/SchematicFlow.tsx) | 用已有 React Flow 构建可编辑画布。读取真实接口和节点，选中对象后打开属性栏，提供键盘和触屏等价操作 |
-| [接口管理](../internal/interface/) 和 [引擎配置生成](../internal/interface/engine.go) | 将接口的有序规则与默认目标编译为具名 Listener 的 `rule` 和 `sub-rules`，验证新连接确实命中对应出口 |
-| [编排](../internal/orchestration/)、[存储](../internal/storage/) 和 [OpenAPI](../api/openapi.yaml) | 维护一份接口策略模型，保存草稿与版本，复用既有节点保护、写保护和切换恢复 |
-| [OpenWrt 包](../openwrt/) 和 [Linux 运行时](../internal/interface/engine_linux.go) | 接入 netifd，保持接口标识稳定。原生模式与旧单来源模式分别处理，按 [ADR-0005](adr/0005-canvas-and-openwrt.md) 核对外部路由边界 |
+| [TopologyPage](../web/src/pages/TopologyPage.tsx) 和 [PolicyFlow](../web/src/components/topology/PolicyFlow.tsx) | 用已有 React Flow 构建可编辑画布。读取真实接口和节点，选中对象后打开属性栏，提供键盘和触屏等价操作 |
+| [接口管理](../internal/interface/) 和 [引擎配置生成](../internal/interface/shared.go) | 将接口的有序规则与默认目标编译为具名 Listener 的 `rule` 和 `sub-rules`，验证新连接确实命中对应出口 |
+| [编排](../internal/routing/)、[存储](../internal/storage/) 和 [OpenAPI](../api/openapi.yaml) | 维护一份接口策略模型，保存草稿与版本，复用既有节点保护、写保护和切换恢复 |
+| [OpenWrt 包](../openwrt/) 和 [Linux 运行时](../internal/interface/netifd_linux.go) | 接入 netifd，保持接口标识稳定。原生模式与旧单来源模式分别处理，按 [ADR-0005](adr/0005-canvas-and-openwrt.md) 核对外部路由边界 |
 
 ## 最小验收
 
@@ -70,4 +70,4 @@
 3. **改一条线。** 保存草稿并刷新，连线恢复，出口不变。应用后只有第一台设备的新连接改变出口。仅移动图块不触发重载。
 4. **试一次失败。** 让候选配置验证失败，确认当前出口仍可用，错误能定位，草稿仍可修正。重启 Controller 后从最后成功版本恢复，不能自动应用失败草稿。
 
-完整 P0 还需在第二个同时运行的接口上验证策略独立。交付记录应区分浏览器操作、配置校验、虚拟机实际转发和物理设备结果。缺少相应环境时列明未验证项。
+第二个同时运行的接口用作策略隔离对照。交付记录应区分浏览器操作、配置校验、虚拟机实际转发和物理设备结果。缺少相应环境时列明未验证项。

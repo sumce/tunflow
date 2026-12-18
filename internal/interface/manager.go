@@ -49,8 +49,8 @@ type Options struct {
 	PolicyCheckInterval time.Duration
 }
 
-// Manager owns interface persistence and the lifecycle of the single M1 MVP
-// Shared Engine. All runtime mutations are serialised; the API itself remains
+// Manager owns interface persistence and the lifecycle of the native shared
+// engine and the isolated legacy single-source engine. All runtime mutations are serialised; the API itself remains
 // loopback-only through the existing write protection.
 type Manager struct {
 	db                  *sql.DB
@@ -66,6 +66,7 @@ type Manager struct {
 
 	mu       sync.Mutex
 	runtime  map[string]*runtimeInstance
+	shared   sharedEngine
 	shutdown bool
 }
 
@@ -141,23 +142,9 @@ func NewManager(opts Options) (*Manager, error) {
 func (m *Manager) List(ctx context.Context) ([]Interface, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	rows, err := m.db.QueryContext(ctx, `SELECT id, name, source_ip, exit_mode, node_id, socks5_host, socks5_port,
-		socks5_username, socks5_password, state, last_error, core_version, device, created_at, updated_at
-		FROM interfaces ORDER BY created_at ASC, id ASC`)
+	result, err := m.listLocked(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("interface: list: %w", err)
-	}
-	defer rows.Close()
-	var result []Interface
-	for rows.Next() {
-		item, err := scanInterface(rows)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("interface: list: %w", err)
+		return nil, err
 	}
 	if err := m.decorateNodeNames(ctx, result); err != nil {
 		return nil, err
@@ -214,11 +201,21 @@ func (m *Manager) requireNode(ctx context.Context, id string) (subscription.Node
 // name is deliberately not persisted: the node remains the single source of
 // truth for its label.
 func (m *Manager) decorateNodeNames(ctx context.Context, items []Interface) error {
-	if m.nodes == nil {
-		return nil
-	}
 	for i := range items {
-		if items[i].ExitMode != ExitModeNode || items[i].NodeID == "" {
+		if items[i].ExitMode == ExitModePolicy {
+			p, err := m.policyLocked(ctx, items[i].ID)
+			if err != nil {
+				return err
+			}
+			items[i].LogicalName, items[i].Revision = p.LogicalName, p.Revision
+			if p.Applied != nil {
+				items[i].RuleCount = len(p.Applied.Rules)
+			}
+			if items[i].State == StateRunning && !m.shared.active(items[i].ID) {
+				items[i].State = StateError
+			}
+		}
+		if m.nodes == nil || items[i].NodeID == "" {
 			continue
 		}
 		node, ok, err := m.nodes.GetNode(ctx, items[i].NodeID)
@@ -255,6 +252,9 @@ func scanInterface(scanner interface{ Scan(...any) error }) (Interface, error) {
 }
 
 func (m *Manager) Create(ctx context.Context, req CreateRequest) (Interface, error) {
+	if req.ExitMode == ExitModePolicy || (req.SourceIP == "" && req.ExitMode == "") {
+		return m.createNative(ctx, req)
+	}
 	normalized, err := normalizeCreate(req)
 	if err != nil {
 		return Interface{}, err
@@ -265,7 +265,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Interface, err
 		return Interface{}, ErrBackend
 	}
 	var count int
-	if err := m.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM interfaces`).Scan(&count); err != nil {
+	if err := m.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM interfaces WHERE exit_mode<>'policy' OR name=?`, normalized.Name).Scan(&count); err != nil {
 		return Interface{}, fmt.Errorf("interface: count: %w", err)
 	}
 	if count > 0 {
@@ -299,14 +299,16 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Interface, err
 		State:          StateStopped, CoreVersion: version, Device: deviceName(id),
 		CreatedAt: now, UpdatedAt: now,
 	}
-	if err := m.insertLocked(ctx, item); err != nil {
+	if err := insertInterface(ctx, m.db, item); err != nil {
 		return Interface{}, err
 	}
 	return item, nil
 }
 
-func (m *Manager) insertLocked(ctx context.Context, item Interface) error {
-	_, err := m.db.ExecContext(ctx, `INSERT INTO interfaces (id, name, source_ip, exit_mode, node_id,
+func insertInterface(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, item Interface) error {
+	_, err := db.ExecContext(ctx, `INSERT INTO interfaces (id, name, source_ip, exit_mode, node_id,
 		socks5_host, socks5_port,
 		socks5_username, socks5_password, state, last_error, core_version, device, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -332,6 +334,9 @@ func (m *Manager) Start(ctx context.Context, id string) (Interface, error) {
 	}
 	if err != nil {
 		return Interface{}, err
+	}
+	if item.ExitMode == ExitModePolicy {
+		return m.setNativeLocked(ctx, item, true, false)
 	}
 	if inst := m.runtime[id]; inst != nil {
 		return item, nil
@@ -469,6 +474,9 @@ func (m *Manager) Stop(ctx context.Context, id string) (Interface, error) {
 	if err != nil {
 		return Interface{}, err
 	}
+	if item.ExitMode == ExitModePolicy {
+		return m.setNativeLocked(ctx, item, false, false)
+	}
 	opCtx, cancel := detachedOperationContext(ctx, runtimeOperationTimeout)
 	defer cancel()
 	if err := m.stopAndReleaseLocked(opCtx, item); err != nil {
@@ -507,6 +515,9 @@ func (m *Manager) Restart(ctx context.Context, id string) (Interface, error) {
 	}
 	if err != nil {
 		return Interface{}, err
+	}
+	if item.ExitMode == ExitModePolicy {
+		return m.setNativeLocked(ctx, item, true, true)
 	}
 	opCtx, cancel := detachedOperationContext(ctx, runtimeOperationTimeout)
 	defer cancel()
@@ -587,6 +598,9 @@ func (m *Manager) Delete(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	if item.ExitMode == ExitModePolicy {
+		return m.deleteNativeLocked(ctx, item)
+	}
 	opCtx, cancel := detachedOperationContext(ctx, runtimeOperationTimeout)
 	defer cancel()
 	if err := m.stopAndReleaseLocked(opCtx, item); err != nil {
@@ -614,6 +628,9 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (Int
 	}
 	if err != nil {
 		return Interface{}, err
+	}
+	if old.ExitMode == ExitModePolicy {
+		return Interface{}, invalid("edit native interfaces through their policy")
 	}
 	normalized, err := normalizeUpdate(req, old)
 	if err != nil {
@@ -790,6 +807,16 @@ func (m *Manager) Restore(ctx context.Context) error {
 		return err
 	}
 	for _, item := range items {
+		if item.ExitMode == ExitModePolicy {
+			p, err := m.policyLocked(ctx, item.ID)
+			if err != nil {
+				return err
+			}
+			if p.Enabled {
+				_, _ = m.setNativeLocked(ctx, item, true, false)
+			}
+			continue
+		}
 		if item.State != StateRunning {
 			continue
 		}
@@ -824,6 +851,12 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 	defer m.mu.Unlock()
 	m.shutdown = true
 	var errs []error
+	if m.shared.handle != nil {
+		if err := m.backend.StopEngine(ctx, m.shared.handle); err != nil {
+			errs = append(errs, err)
+		}
+		m.shared = sharedEngine{}
+	}
 	for id, inst := range m.runtime {
 		inst.stopping = true
 		if err := m.backend.StopEngine(ctx, inst.handle); err != nil {
@@ -955,6 +988,11 @@ func (m *Manager) PrepareCore(ctx context.Context, version string) (RuntimeStatu
 
 func (m *Manager) runtimeStatusLocked(ready bool, version string) RuntimeStatus {
 	status := RuntimeStatus{Ready: ready, Version: version, Arch: currentArch()}
+	if engineHandleAlive(m.shared.handle) && len(m.shared.listeners) > 0 {
+		status.Running = true
+		status.RunningVersion = m.shared.version
+		status.RunningInterfaces = len(m.shared.listeners)
+	}
 	for _, inst := range m.runtime {
 		if inst.stopping || !engineHandleAlive(inst.handle) {
 			continue

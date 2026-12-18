@@ -20,6 +20,7 @@ func (m *Manager) ListNodes(ctx context.Context) ([]Node, error) {
 			SELECT 1 FROM interfaces i
 			WHERE i.exit_mode = 'node' AND i.node_id = n.id
 		   )
+		   OR EXISTS (SELECT 1 FROM policy_nodes p WHERE p.node_id = n.id)
 		ORDER BY n.name COLLATE NOCASE ASC, n.id ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("subscription: list nodes: %w", err)
@@ -261,8 +262,8 @@ func (m *Manager) nodeReferenced(ctx context.Context, id string) (bool, error) {
 	if exists > 0 {
 		return true, nil
 	}
-	if err := m.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_guards
-		WHERE node_id = ?`, id).Scan(&exists); err != nil {
+	if err := m.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM node_guards WHERE node_id = ?1)
+		OR EXISTS(SELECT 1 FROM policy_nodes WHERE node_id = ?1)`, id).Scan(&exists); err != nil {
 		return false, fmt.Errorf("subscription: check node guard: %w", err)
 	}
 	return exists > 0, nil

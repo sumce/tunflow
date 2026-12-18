@@ -158,7 +158,7 @@ export function FirstRunGuide() {
             ? t('overview.onboarding.step.4.done', { count: data.interfaces.length })
             : t('overview.onboarding.step.4.todo'),
           done: hasInterface,
-          actionHref: '/interfaces',
+          actionHref: '/topology',
           actionKey: 'overview.onboarding.action.interfaces',
         },
         {
@@ -170,7 +170,7 @@ export function FirstRunGuide() {
               ? t('overview.onboarding.step.5.error')
               : t('overview.onboarding.step.5.todo'),
           done: hasRunning,
-          actionHref: '/interfaces',
+          actionHref: '/topology',
           actionKey: 'overview.onboarding.action.interfaces',
         },
         {

@@ -64,7 +64,7 @@ func writeEngineConfig(spec EngineSpec) error {
 			map[string]any{
 				"name":    groupName,
 				"type":    "select",
-				"proxies": []any{proxyName, "DIRECT"},
+				"proxies": []any{proxyName},
 			},
 		},
 		"listeners": []any{

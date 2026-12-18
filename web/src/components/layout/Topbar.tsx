@@ -18,8 +18,8 @@ export function Topbar({ onOpenNav }: TopbarProps) {
   const title = t(navItem ? navItem.labelKey : 'notFound.title')
 
   return (
-    <header className="sticky top-0 z-30 border-b border-border/70 bg-background/80 backdrop-blur-xl">
-      <div className="flex h-16 items-center gap-2 px-4 sm:gap-3 sm:px-6 lg:px-8">
+    <header className="bg-transparent">
+      <div className="flex h-12 items-center gap-2 px-4 sm:gap-3 sm:px-6 lg:px-8">
         <button
           id="nav-menu-button"
           type="button"
@@ -33,7 +33,7 @@ export function Topbar({ onOpenNav }: TopbarProps) {
 
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-semibold tracking-tight text-foreground">{title}</p>
-          <p className="hidden truncate text-[11px] leading-4 text-faint sm:block">
+          <p className="hidden">
             {t('topbar.subtitle')}
           </p>
         </div>

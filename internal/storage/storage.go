@@ -375,6 +375,36 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		version: 6, name: "native interface policies and canvas",
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			// Old single-source rows have no policy and are never reinterpreted.
+			for _, stmt := range []string{
+				`CREATE TABLE interface_policies (
+      interface_id TEXT PRIMARY KEY REFERENCES interfaces(id) ON DELETE CASCADE,
+      slot INTEGER NOT NULL UNIQUE CHECK(slot BETWEEN 1 AND 32767),
+      logical_name TEXT NOT NULL UNIQUE,
+      enabled INTEGER NOT NULL DEFAULT 0,
+      version INTEGER NOT NULL DEFAULT 1,
+      revision INTEGER NOT NULL DEFAULT 0,
+      draft TEXT NOT NULL, applied TEXT NOT NULL DEFAULT 'null',
+      layout TEXT NOT NULL)`,
+				`CREATE TABLE policy_nodes (
+      interface_id TEXT NOT NULL REFERENCES interface_policies(interface_id) ON DELETE CASCADE,
+      node_id TEXT NOT NULL REFERENCES nodes(id),
+      PRIMARY KEY (node_id,interface_id))`,
+				`CREATE INDEX idx_policy_nodes_interface ON policy_nodes (interface_id)`,
+				`CREATE TRIGGER trg_policy_nodes_delete BEFORE DELETE ON nodes
+     WHEN EXISTS (SELECT 1 FROM policy_nodes WHERE node_id=OLD.id)
+     BEGIN SELECT RAISE(ABORT,'node is referenced by a policy or canvas'); END`,
+			} {
+				if _, err := tx.ExecContext(ctx, stmt); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	},
 }
 
 // latestSchemaVersion is the highest migration version this binary supports.

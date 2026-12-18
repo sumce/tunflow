@@ -77,3 +77,36 @@ test('cross-column wires avoid intervening cards without writing draft bends', (
   assert.equal(autoPath(a, b, 'one', 'other', obstacles).path, 'M 0,50 H 480')
   assert.equal(autoPath(a, b, 'one', 'two', []).path, 'M 0,50 H 480')
 })
+
+import {
+  bindingConflict,
+  missingBindings,
+  repairBindings,
+} from '../src/components/topology/subgraphs.ts'
+test('repair a missing template member before inserting and keep other instances untouched', () => {
+  const template = {
+    frame: { name: 'Office', input: 'old', output: 'one', items: ['old', 'one', 'chain:a'] },
+    policy: {
+      rules: [{ id: 'one', cidr: '192.0.2.2', nodeId: 'old' }],
+      groups: [{ id: 'group:a', name: 'Entry', members: ['old', 'B'], selected: 'old' }],
+      chains: [{ id: 'chain:a', name: 'Path', hops: ['group:a', 'C'] }],
+    },
+  }
+  const nodes = new Map(['A', 'B', 'C'].map((id) => [id, { type: 'http' }]))
+  const missing = missingBindings(template, nodes)
+  assert.deepEqual([...missing.keys()], ['old'])
+  assert.deepEqual([...missing.get('old')], ['Entry · 1', '#1 · 192.0.2.2'])
+  const replace = (id) => repairBindings(template, new Map([['old', id]]))
+  assert.equal(bindingConflict(replace('B'), nodes).code, 'canvas.duplicate_member')
+  assert.equal(bindingConflict(replace('C'), nodes).code, 'canvas.cycle')
+  const repaired = replace('A')
+  assert.equal(bindingConflict(repaired, nodes), undefined)
+  assert.equal(missingBindings(repaired, nodes).size, 0)
+  assert.equal(repaired.frame.input, 'A')
+  assert.equal(repaired.policy.groups[0].selected, 'A')
+  assert.deepEqual(repaired.policy.groups[0].members, ['A', 'B'])
+  assert.equal(repaired.policy.rules[0].nodeId, 'A')
+  assert.equal(template.policy.groups[0].selected, 'old')
+  nodes.get('C').type = 'tuic'
+  assert.equal(bindingConflict(repaired, nodes).hop, 2)
+})

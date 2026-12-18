@@ -88,6 +88,7 @@ type nativePlatform interface {
 	checkNative(context.Context, nativeListener, bool) error
 	syncNative(context.Context, nativeListener) error
 	nativeStatus(context.Context, nativeListener) (bool, bool)
+	releaseNative(context.Context, nativeListener) error
 	removeNative(context.Context, nativeListener) error
 }
 
@@ -274,6 +275,22 @@ func (m *Manager) checkStopped(ctx context.Context, l nativeListener) error {
 	return os.Remove(path)
 }
 
+func (m *Manager) releaseListeners(ctx context.Context, previous, next listeners) error {
+	platform, ok := m.backend.(nativePlatform)
+	if !ok {
+		return nil
+	}
+	var failures []error
+	for id, l := range previous {
+		if _, stillPresent := next[id]; !stillPresent && l.Policy.IPv6 {
+			if err := platform.releaseNative(ctx, l); err != nil {
+				failures = append(failures, err)
+			}
+		}
+	}
+	return errors.Join(failures...)
+}
+
 // The private file is only needed for static checking and initial process
 // startup. Hot reload uses the same bytes over the authenticated loopback API.
 func (m *Manager) loadShared(ctx context.Context, e *sharedEngine, set listeners, previous listeners, touched *bool) error {
@@ -285,7 +302,7 @@ func (m *Manager) loadShared(ctx context.Context, e *sharedEngine, set listeners
 			}
 			e.handle = nil
 		}
-		return nil
+		return m.releaseListeners(ctx, previous, set)
 	}
 	platform, ok := m.backend.(nativePlatform)
 	if !ok {
@@ -352,7 +369,7 @@ func (m *Manager) loadShared(ctx context.Context, e *sharedEngine, set listeners
 	if !engineHandleAlive(e.handle) {
 		return ErrNativeNotReady
 	}
-	return nil
+	return m.releaseListeners(ctx, previous, set)
 }
 
 // Preserve the complete old set until both the live swap and SQLite commit
@@ -428,7 +445,11 @@ func (m *Manager) transitionLocked(ctx context.Context, item Interface, p Policy
 	}
 	rollback, cancel := context.WithTimeout(context.Background(), rollbackOperationTimeout)
 	defer cancel()
-	if restoreErr := m.loadShared(rollback, e, old, old, &touched); restoreErr != nil {
+	// A partial reload can leave either set of devices live. Check the
+	// ownership of retained listeners and clean up any newly added one.
+	possiblyLive := maps.Clone(next)
+	maps.Copy(possiblyLive, old)
+	if restoreErr := m.loadShared(rollback, e, old, possiblyLive, &touched); restoreErr != nil {
 		m.failSharedLocked(e, "rollback failed")
 		return ErrRollbackFailed
 	}
@@ -444,6 +465,7 @@ func (m *Manager) failSharedLocked(e *sharedEngine, reason string) {
 	if e.handle != nil {
 		_ = m.backend.StopEngine(ctx, e.handle)
 	}
+	_ = m.releaseListeners(ctx, e.listeners, nil)
 	for id := range e.listeners {
 		_, _ = m.db.ExecContext(ctx, `UPDATE interfaces SET state='error',last_error=? WHERE id=? AND state='running'`, reason, id)
 	}

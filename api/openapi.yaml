@@ -2151,6 +2151,11 @@ components:
           items: { $ref: "#/components/schemas/CanvasFrame" }
         templates:
           type: array
+          description: |
+            Independent copies are instantiated in the editor. A saved template
+            may refer to unavailable library nodes. Resolve each missing node
+            explicitly before inserting a copy. Preserve group membership,
+            hop ordering and the original template on cancellation.
           maxItems: 64
           items:
             type: object

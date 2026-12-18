@@ -1,6 +1,6 @@
-import { capture, instantiate } from './subgraphs'
+import { capture, instantiate, missingBindings } from './subgraphs'
 import { uid } from './editing'
-import { FrameDialog } from './FrameDialog'
+import { FrameDialog, RepairDialog } from './FrameDialog'
 import type { Frame, Template } from '../../lib/policy'
 import { setKinds, type MatchSet } from '../../lib/policy'
 import { CanvasMenu, type Choice, type Menu } from './CanvasMenu'
@@ -364,27 +364,13 @@ export function PolicyFlow({
     setMulti([])
     inspect('')
   }
+  const [repair, setRepair] = useState<{ template: Template; point: Point }>()
   function insertTemplate(tpl: Template, point: Point) {
-    const { frame, draft: next } = instantiate(tpl, draft)
-    const missing = new Set(
-      [
-        ...(next.groups?.flatMap((g) => g.members) ?? []),
-        ...(next.chains?.flatMap((c) => c.hops) ?? []),
-        ...next.rules.map((r) => r.nodeId),
-      ].filter((x) => x && !x.includes(':') && !exits.has(x)),
-    )
-    if (missing.size) {
-      for (const g of next.groups ?? [])
-        if (!draft.groups?.includes(g)) {
-          g.members = g.members.filter((id) => !missing.has(id))
-          if (g.selected && missing.has(g.selected)) g.selected = undefined
-        }
-      for (const c of next.chains ?? [])
-        if (!draft.chains?.includes(c)) c.hops = c.hops.map((h) => (missing.has(h) ? '' : h))
-      for (const r of next.rules) if (!draft.rules.includes(r) && missing.has(r.nodeId)) r.nodeId = ''
-      frame.collapsed = false
-      window.alert(t('canvas.missingRef'))
+    if (missingBindings(tpl, exits).size) {
+      setRepair({ template: tpl, point })
+      return
     }
+    const { frame, draft: next } = instantiate(tpl, draft)
     const nodes = [...new Set([...view.nodes, ...frame.items.filter((id) => exits.has(id))])]
     edit(next, {
       ...view,
@@ -1216,6 +1202,17 @@ export function PolicyFlow({
       >
         <Background color="var(--dots)" gap={19} size={1.25} />
       </ReactFlow>
+      {repair && (
+        <RepairDialog
+          template={repair.template}
+          library={exits}
+          close={() => setRepair(undefined)}
+          insert={(repaired) => {
+            setRepair(undefined)
+            insertTemplate(repaired, repair.point)
+          }}
+        />
+      )}
       {frameEditor && (
         <FrameDialog
           initial={frameEditor}

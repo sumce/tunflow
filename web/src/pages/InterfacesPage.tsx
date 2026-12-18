@@ -88,6 +88,10 @@ export function InterfacesPage() {
         case 'invalid_policy':
         case 'native_not_ready':
           return t(`canvas.${kind}`)
+        case 'invalid_tun_address':
+          return t('interfaces.address.invalid')
+        case 'tun_address_in_use':
+          return t('interfaces.address.conflict')
         case 'invalid_request':
           return t('interfaces.errorKind.invalid_request')
         case 'forbidden':
@@ -434,7 +438,38 @@ export function InterfacesPage() {
                 <dt className="text-muted">{t('interfaces.detail.core')}</dt>
                 <dd className="font-mono text-xs">{item.coreVersion || '—'}</dd>
               </div>
+              {item.exitMode === 'policy' && (
+                <>
+                  <div className="flex flex-wrap justify-between gap-2 border-b border-border/50 py-1.5">
+                    <dt className="text-muted">
+                      {item.state === 'stopped' ? t('interfaces.address.reserved') : 'TUN IPv4'}
+                    </dt>
+                    <dd className="wrap-anywhere font-mono text-xs">
+                      {item.state === 'stopped'
+                        ? item.configuredIPv4 || '—'
+                        : item.tunIPv4 || t('interfaces.address.pending')}
+                    </dd>
+                  </div>
+                  {item.tunIPv6 && (
+                    <div className="flex flex-wrap justify-between gap-2 border-b border-border/50 py-1.5">
+                      <dt className="text-muted">TUN IPv6</dt>
+                      <dd className="wrap-anywhere font-mono text-xs">{item.tunIPv6}</dd>
+                    </div>
+                  )}
+                  {item.tunMTU && (
+                    <div className="flex justify-between gap-3 border-b border-border/50 py-1.5">
+                      <dt className="text-muted">MTU</dt>
+                      <dd className="font-mono text-xs">{item.tunMTU}</dd>
+                    </div>
+                  )}
+                </>
+              )}
             </dl>
+            {item.exitMode === 'policy' && item.state === 'running' && item.netifdProtocol !== 'tunflow' && (
+              <p className="mt-3 text-xs text-warning">
+                {t(item.netifdProtocol === 'none' ? 'interfaces.address.compat' : 'interfaces.address.unknown')}
+              </p>
+            )}
             {item.lastError ? (
               <p className="mt-3 text-sm text-danger">
                 {t('interfaces.error.last', { error: item.lastError })}

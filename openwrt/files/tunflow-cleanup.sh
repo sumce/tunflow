@@ -54,6 +54,33 @@ for alias_file in /sys/class/net/*/ifalias; do
 	esac
 done
 
+# A package removal must not leave an unavailable protocol on disk. Keep
+# the stable interface, zone membership and references for older versions.
+restore_unmanaged_interfaces() (
+	pending=$(uci -q changes network) || exit 0
+	[ -z "$pending" ] || exit 0
+	dir=$(mktemp -d /tmp/tunflow-unregister.XXXXXX) || exit 0
+	trap 'rm -rf "$dir"' EXIT
+	changed=
+	for name in $(uci -q show network | sed -n 's/^network\.\(tf_[0-9a-f]\{8\}\)=interface$/\1/p'); do
+		key="network.$name"
+		[ "$(uci -q get "$key.proto")" = tunflow ] || continue
+		dev="tf${name#tf_}"
+		[ "$(uci -q get "$key.device")" = "$dev" ] || continue
+		[ ! -e "/sys/class/net/$dev" ] || continue
+		id=$(uci -q get "$key.tunflow_id") || continue
+		printf '%s\n' "$id" | grep -Eq "^if_${name#tf_}[0-9a-f]{8}$" || continue
+		uci -q -t "$dir" set "$key.proto=none" || exit 0
+		changed=1
+	done
+	[ "$changed" = 1 ] || exit 0
+	pending=$(uci -q changes network) || exit 0
+	[ -z "$pending" ] || exit 0
+	uci -q -t "$dir" commit network && ubus call network reload >/dev/null
+)
+
+restore_unmanaged_interfaces
+
 # Remove only TunFlow-created temporary directories. Never follow a symlink,
 # never operate on a relative or system-level directory, and never overlap the
 # persistent data directory (database, configuration and downloaded cores).

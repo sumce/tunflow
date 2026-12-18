@@ -67,6 +67,11 @@ var (
 // runtime state. Socks5Username/Socks5Password are intentionally excluded from
 // JSON; API responses use HasCredentials instead.
 type Interface struct {
+	ConfiguredIPv4 string    `json:"configuredIPv4,omitempty"`
+	TunIPv4        string    `json:"tunIPv4,omitempty"`
+	TunIPv6        string    `json:"tunIPv6,omitempty"`
+	TunMTU         int       `json:"tunMTU,omitempty"`
+	NetifdProtocol string    `json:"netifdProtocol,omitempty"`
 	LogicalName    string    `json:"logicalName,omitempty"`
 	Revision       int64     `json:"revision,omitempty"`
 	RuleCount      int       `json:"ruleCount,omitempty"`
@@ -91,6 +96,7 @@ type Interface struct {
 
 // CreateRequest is the validated input for POST /api/v1/interfaces.
 type CreateRequest struct {
+	TunIPv4        string
 	Name           string
 	SourceIP       string
 	ExitMode       string

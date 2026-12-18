@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net"
 	"reflect"
 	"slices"
 	"strings"
@@ -73,15 +74,33 @@ func (m *Manager) createNative(ctx context.Context, req CreateRequest) (Interfac
 	if conflict {
 		return Interface{}, ErrExists
 	}
-	// Slot zero is reserved for the legacy single-source listener.
-	err = tx.QueryRowContext(ctx, `SELECT MIN(n) FROM (SELECT 1 AS n UNION SELECT slot+1 FROM interface_policies)
- WHERE n NOT IN (SELECT slot FROM interface_policies)`).Scan(&p.Slot)
+	rows, err := tx.QueryContext(ctx, `SELECT slot FROM interface_policies`)
 	if err != nil {
 		return Interface{}, err
 	}
-	if p.Slot > 32767 {
-		return Interface{}, ErrExists
+	used := map[int]bool{}
+	for rows.Next() {
+		var slot int
+		if err = rows.Scan(&slot); err != nil {
+			rows.Close()
+			return Interface{}, err
+		}
+		used[slot] = true
 	}
+	if err = rows.Err(); err != nil {
+		return Interface{}, err
+	}
+	// Offline draft creation can run without netlink. The Linux backend
+	// always repeats the mandatory overlap check before activating a TUN.
+	var local []net.Addr
+	if _, native := m.backend.(nativePlatform); native {
+		local, _ = net.InterfaceAddrs()
+	}
+	p.Slot, err = chooseSlot(strings.TrimSpace(req.TunIPv4), used, local)
+	if err != nil {
+		return Interface{}, err
+	}
+	item.ConfiguredIPv4 = slotAddress(p.Slot)
 	if err = insertInterface(ctx, tx, item); err != nil {
 		return Interface{}, err
 	}

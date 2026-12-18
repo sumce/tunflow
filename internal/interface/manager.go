@@ -149,7 +149,7 @@ func (m *Manager) List(ctx context.Context) ([]Interface, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := m.decorateNodeNames(ctx, result); err != nil {
+	if err := m.decorateInterfaces(ctx, result); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -166,7 +166,7 @@ func (m *Manager) Get(ctx context.Context, id string) (Interface, bool, error) {
 		return Interface{}, false, err
 	}
 	items := []Interface{item}
-	if err := m.decorateNodeNames(ctx, items); err != nil {
+	if err := m.decorateInterfaces(ctx, items); err != nil {
 		return Interface{}, false, err
 	}
 	return items[0], true, nil
@@ -200,23 +200,16 @@ func (m *Manager) requireNode(ctx context.Context, id string) (subscription.Node
 	return node, nil
 }
 
-// decorateNodeNames adds the display name used by list/detail responses. The
-// name is deliberately not persisted: the node remains the single source of
-// truth for its label.
-func (m *Manager) decorateNodeNames(ctx context.Context, items []Interface) error {
+// decorateInterfaces adds observed addresses and the current node label
+// for list and detail responses. Neither is a persistent source of truth.
+func (m *Manager) decorateInterfaces(ctx context.Context, items []Interface) error {
 	for i := range items {
 		if items[i].ExitMode == ExitModePolicy {
 			p, err := m.policyLocked(ctx, items[i].ID)
 			if err != nil {
 				return err
 			}
-			items[i].LogicalName, items[i].Revision = p.LogicalName, p.Revision
-			if p.Applied != nil {
-				items[i].RuleCount = len(p.Applied.Rules)
-			}
-			if items[i].State == StateRunning && !m.engineFor(items[i].ID).active(items[i].ID) {
-				items[i].State = StateError
-			}
+			m.describeNative(ctx, &items[i], p)
 		}
 		if m.nodes == nil || items[i].NodeID == "" {
 			continue
@@ -257,6 +250,9 @@ func scanInterface(scanner interface{ Scan(...any) error }) (Interface, error) {
 func (m *Manager) Create(ctx context.Context, req CreateRequest) (Interface, error) {
 	if req.ExitMode == ExitModePolicy || (req.SourceIP == "" && req.ExitMode == "") {
 		return m.createNative(ctx, req)
+	}
+	if req.TunIPv4 != "" {
+		return Interface{}, ErrInvalidAddress
 	}
 	normalized, err := normalizeCreate(req)
 	if err != nil {

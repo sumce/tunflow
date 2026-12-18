@@ -264,3 +264,41 @@ func TestIngressRouteSample(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeInterfaceAddresses(t *testing.T) {
+	const path = "/api/v1/interfaces"
+	const body = `{"name":"studio","exitMode":"policy","tunIPv4":"198.19.1.9/30"}`
+	stub := &stubInterfaces{item: iface.Interface{ID: "if_0123456789abcdef", Name: "studio", ExitMode: iface.ExitModePolicy, State: iface.StateStopped, ConfiguredIPv4: "198.19.1.9/30"}}
+	handler := New(Config{Interfaces: stub})
+	post := func(body string) *httptest.ResponseRecorder {
+		return doInterfaceRequest(t, handler, http.MethodPost, path, body, map[string]string{"Content-Type": "application/json"})
+	}
+	rec := post(body)
+	if rec.Code != 201 || stub.create.TunIPv4 != "198.19.1.9/30" || !strings.Contains(rec.Body.String(), `"configuredIPv4":"198.19.1.9/30"`) || strings.Contains(rec.Body.String(), `"tunIPv4"`) {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+	for _, invalid := range []string{"null", "false", "50"} {
+		if rec = post(strings.Replace(body, `"198.19.1.9/30"`, invalid, 1)); rec.Code != 400 {
+			t.Fatal(invalid, rec.Code)
+		}
+	}
+	stub.item.State = iface.StateRunning
+	stub.item.TunIPv4 = stub.item.ConfiguredIPv4
+	stub.item.TunIPv6 = "fd72:756e:13:109::1/126"
+	stub.item.TunMTU = 1500
+	stub.item.NetifdProtocol = "tunflow"
+	rec = doInterfaceRequest(t, handler, http.MethodGet, path, "", nil)
+	for _, s := range []string{`"tunIPv4":"198.19.1.9/30"`, `"tunIPv6":"fd72:756e:13:109::1/126"`, `"tunMTU":1500`, `"netifdProtocol":"tunflow"`} {
+		if rec.Code != 200 || !strings.Contains(rec.Body.String(), s) {
+			t.Fatal(rec.Code, rec.Body.String())
+		}
+	}
+	stub.err = iface.ErrAddressInUse
+	if rec = post(body); rec.Code != 409 || !strings.Contains(rec.Body.String(), "tun_address_in_use") {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+	stub.err = iface.ErrInvalidAddress
+	if rec = post(body); rec.Code != 400 || !strings.Contains(rec.Body.String(), "invalid_tun_address") {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+}

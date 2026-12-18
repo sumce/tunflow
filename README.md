@@ -18,7 +18,7 @@
   <a href="LICENSE">MIT</a>
 </p>
 
-> **0.1.0-alpha.2 开发版 · r11**　`/topology` 已支持真实接口、节点和策略应用。在 OpenWrt QEMU 上验证了[多接口转发](docs/spikes/005-canvas.md)和[多入口共用出口、策略回滚与入口分流](docs/spikes/006-canvas-paths.md)。
+> **0.1.0-alpha.2 开发版 · r12**　`/topology` 已支持真实接口、节点和策略应用。在 OpenWrt QEMU 上验证了[多接口转发](docs/spikes/005-canvas.md)和[多入口共用出口、策略回滚与入口分流](docs/spikes/006-canvas-paths.md)。
 
 > **试用前请阅读[入口离线保护](docs/operations.md#原生接口离线时阻断)。** 核心切换会重建 TUN。入口若缺少明确阻断，外部路由可能继续查找主表。已完成[双架构安装和升级回退测试](docs/spikes/009-operations.md#r11-安装包验收)。高频短连接仍观察到[快速重连超时](docs/spikes/009-operations.md#同一源端口快速重连)。
 
@@ -54,7 +54,7 @@ flowchart TD
 | 出口 | 节点、手选或自动调度组、多跳代理链、直连、阻断。沿用原路需要[在 OpenWrt 入口排除](docs/canvas.md#沿用-openwrt-原路) |
 | 依赖 | 目的 GeoIP 需要管理员提供地区网段文件。共享引擎共用 DNS，独立 DNS 使用独立引擎，LAN 引流由 OpenWrt 管理 |
 
-首次启动会注册一个 `proto none` 的 netifd 逻辑接口。名称与设备映射固定，停止保留映射，删除接口时清理自有配置。请先处理未提交的网络配置，避免 UCI 冲突。参见 [ADR-0005](docs/adr/0005-canvas-and-openwrt.md)。
+原生接口通过 netifd 的 `tunflow` 协议向 LuCI [上报实际 TUN 地址](docs/spikes/010-native-addresses.md)。首次安装时，若 netifd 还没有加载协议，则保留兼容模式，待路由器重启、接口启动后自动迁移。名称与设备映射固定，停止保留映射，删除接口时清理自有配置。请先处理未提交的网络配置，避免 UCI 冲突。参见 [ADR-0005](docs/adr/0005-canvas-and-openwrt.md)。
 
 ## 在 OpenWrt 试用
 

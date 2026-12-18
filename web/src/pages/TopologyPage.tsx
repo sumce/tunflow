@@ -23,6 +23,7 @@ export function TopologyPage() {
   const [failed, setFailed] = useState(false)
   const [creating, setCreating] = useState(params.has('create'))
   const [name, setName] = useState('')
+  const [address, setAddress] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const reload = useCallback(async () => {
@@ -52,12 +53,25 @@ export function TopologyPage() {
     setSaving(true)
     setError('')
     try {
-      const next = await createInterface({ name: name.trim(), exitMode: 'policy' })
+      const next = await createInterface({
+        name: name.trim(),
+        exitMode: 'policy',
+        tunIPv4: address.trim() || undefined,
+      })
       setItems((list) => [...list, next])
       choose(next.id)
       setCreating(false)
       setName('')
+      setAddress('')
     } catch (e) {
+      if (e instanceof InterfaceApiError && e.kind === 'invalid_tun_address') {
+        setError(t('interfaces.address.invalid'))
+        return
+      }
+      if (e instanceof InterfaceApiError && e.kind === 'tun_address_in_use') {
+        setError(t('interfaces.address.conflict'))
+        return
+      }
       setError(
         t(
           e instanceof InterfaceApiError && e.kind === 'interface_exists'
@@ -109,6 +123,7 @@ export function TopologyPage() {
         onOpenChange={(v) => {
           if (!saving) {
             setCreating(v)
+            if (!v) setAddress('')
             if (!v && params.has('create')) setParams({}, { replace: true })
           }
         }}
@@ -147,6 +162,20 @@ export function TopologyPage() {
                   onChange={(e) => setName(e.target.value)}
                 />
               </label>
+              <details>
+                <summary className="cursor-pointer text-sm">{t('interfaces.address.advanced')}</summary>
+                <label className="mt-2">
+                  TUN IPv4
+                  <input
+                    value={address}
+                    placeholder={t('interfaces.address.auto')}
+                    autoComplete="off"
+                    maxLength={18}
+                    onChange={(e) => setAddress(e.target.value)}
+                  />
+                </label>
+                <p className="mt-2 text-xs">{t('interfaces.address.help')}</p>
+              </details>
               {error && (
                 <p role="alert" className="text-danger">
                   {error}

@@ -29,6 +29,11 @@ type InterfaceService interface {
 }
 
 type InterfaceResponse struct {
+	ConfiguredIPv4 string `json:"configuredIPv4,omitempty"`
+	TunIPv4        string `json:"tunIPv4,omitempty"`
+	TunIPv6        string `json:"tunIPv6,omitempty"`
+	TunMTU         int    `json:"tunMTU,omitempty"`
+	NetifdProtocol string `json:"netifdProtocol,omitempty"`
 	LogicalName    string `json:"logicalName,omitempty"`
 	Revision       int64  `json:"revision"`
 	RuleCount      int    `json:"ruleCount"`
@@ -63,6 +68,7 @@ type RuntimeStatusResponse struct {
 }
 
 type interfaceWriteRequest struct {
+	TunIPv4        *string `json:"tunIPv4"`
 	Name           *string `json:"name"`
 	SourceIP       *string `json:"sourceIp"`
 	ExitMode       *string `json:"exitMode"`
@@ -79,6 +85,7 @@ type prepareRuntimeRequest struct {
 
 func newInterfaceResponse(item iface.Interface) InterfaceResponse {
 	return InterfaceResponse{
+		ConfiguredIPv4: item.ConfiguredIPv4, TunIPv4: item.TunIPv4, TunIPv6: item.TunIPv6, TunMTU: item.TunMTU, NetifdProtocol: item.NetifdProtocol,
 		ID: item.ID, Name: item.Name, SourceIP: item.SourceIP, LogicalName: item.LogicalName, Revision: item.Revision, RuleCount: item.RuleCount,
 		ExitMode: item.ExitMode, NodeID: item.NodeID, NodeName: item.NodeName,
 		Socks5Host: item.Socks5Host, Socks5Port: item.Socks5Port,
@@ -150,7 +157,8 @@ func (h *handler) handleCreateInterface(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	item, err := h.interfaces.Create(r.Context(), iface.CreateRequest{
-		Name: *req.Name, SourceIP: valueOrEmpty(req.SourceIP), ExitMode: valueOrEmpty(req.ExitMode), NodeID: valueOrEmpty(req.NodeID),
+		TunIPv4: valueOrEmpty(req.TunIPv4),
+		Name:    *req.Name, SourceIP: valueOrEmpty(req.SourceIP), ExitMode: valueOrEmpty(req.ExitMode), NodeID: valueOrEmpty(req.NodeID),
 		Socks5Host: valueOrEmpty(req.Socks5Host), Socks5Port: valueOrInt(req.Socks5Port),
 		Socks5Username: valueOrEmpty(req.Socks5Username), Socks5Password: valueOrEmpty(req.Socks5Password),
 	})
@@ -172,6 +180,10 @@ func (h *handler) handleUpdateInterface(w http.ResponseWriter, r *http.Request) 
 	req, err := decodeInterfaceWriteRequest(w, r)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "invalid_request", Message: "invalid interface request body"})
+		return
+	}
+	if req.TunIPv4 != nil {
+		writeJSON(w, 400, ErrorResponse{Error: "invalid_request", Message: "TUN address can only be selected during creation"})
 		return
 	}
 	if req.Name == nil || req.SourceIP == nil {
@@ -302,6 +314,10 @@ func (h *handler) handlePrepareRuntime(w http.ResponseWriter, r *http.Request) {
 
 func writeInterfaceError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, iface.ErrInvalidAddress):
+		writeJSON(w, 400, ErrorResponse{Error: "invalid_tun_address", Message: "choose a /30 first host in 198.18.0.0/15 after the reserved first subnet"})
+	case errors.Is(err, iface.ErrAddressInUse):
+		writeJSON(w, 409, ErrorResponse{Error: "tun_address_in_use", Message: "TUN address overlaps a local or reserved subnet"})
 	case errors.Is(err, iface.ErrIsolationChange):
 		writeJSON(w, 409, ErrorResponse{Error: "isolation_change", Message: "stop the interface before changing engine mode"})
 	case errors.Is(err, iface.ErrStalePolicy):
@@ -366,6 +382,10 @@ func decodeInterfaceWriteRequest(w http.ResponseWriter, r *http.Request) (interf
 				return req, err
 			}
 			req.Name = &value
+		case "tunIPv4":
+			if err := json.Unmarshal(raw, &req.TunIPv4); err != nil || req.TunIPv4 == nil {
+				return req, errors.New("invalid TUN address")
+			}
 		case "sourceIp":
 			var value string
 			if err := json.Unmarshal(raw, &value); err != nil {

@@ -9,7 +9,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"net/netip"
 	"os"
 	"os/exec"
 	"slices"
@@ -31,20 +30,16 @@ type nativeListener struct {
 // Mihomo installs an oif-only IPv6 rule even with auto-route off. Its
 // default table 2022 collides as soon as a second IPv6 TUN starts.
 func (l nativeListener) ipv6Table() int {
-	prefix, err := netip.ParsePrefix(l.Address)
-	if err != nil || !prefix.Addr().Is4() {
+	slot := addressSlot(l.Address)
+	if slot < 0 {
 		return 0
 	}
-	ip := prefix.Addr().As4()
-	if ip[0] != 198 || ip[1] < 18 || ip[1] > 19 || prefix.Bits() != 30 || ip[3]%4 != 1 {
-		return 0
-	}
-	return 930000 + int(ip[1]-18)*16384 + int(ip[2])*64 + int(ip[3])/4
+	return 930000 + slot
 }
 
 func listenerFor(item Interface, p PolicyDocument) nativeListener {
 	l := nativeListener{ID: item.ID, Device: item.Device, Logical: p.LogicalName,
-		Address: fmt.Sprintf("198.%d.%d.%d/30", 18+p.Slot/16384, (p.Slot/64)%256, (p.Slot%64)*4+1)}
+		Address: slotAddress(p.Slot)}
 	if p.Applied != nil {
 		l.Policy = *p.Applied
 		l.Geo = p.Geo
@@ -85,6 +80,7 @@ func (e *sharedEngine) active(id string) bool {
 // Kept separate from the legacy routing backend. Native listeners never
 // install ingress classification, fw4 rules or policy routes.
 type nativePlatform interface {
+	observeNative(context.Context, nativeListener, *Interface)
 	checkNative(context.Context, nativeListener, bool) error
 	syncNative(context.Context, nativeListener) error
 	nativeStatus(context.Context, nativeListener) (bool, bool)
@@ -133,13 +129,12 @@ func (m *Manager) engineConfig(ctx context.Context, e *sharedEngine, set listene
 		}
 		if l.Policy.IPv6 {
 			ipv6 = true
-			addr, err := netip.ParsePrefix(l.Address)
-			if err != nil || l.ipv6Table() == 0 {
+			address := l.ipv6Address()
+			if address == "" {
 				return nil, ErrInvalidPolicy
 			}
 			inbound[len(inbound)-1]["iproute2-table-index"] = l.ipv6Table()
-			ip := addr.Addr().As4()
-			inbound[len(inbound)-1]["inet6-address"] = []string{fmt.Sprintf("fd72:756e:%x:%x::1/126", ip[1], int(ip[2])*256+int(ip[3]))}
+			inbound[len(inbound)-1]["inet6-address"] = []string{address}
 		}
 		if l.Policy.UDP {
 			quic = true
@@ -275,6 +270,22 @@ func (m *Manager) checkStopped(ctx context.Context, l nativeListener) error {
 	return os.Remove(path)
 }
 
+// Mihomo may leave an oif rule bound to a TUN name when an IPv6 listener
+// is replaced in one reload. Remove only listeners changing address family
+// first, so the existing detached-rule checks run before a name is reused.
+func beforeFamilyChange(previous, next listeners) listeners {
+	var interim listeners
+	for id, candidate := range next {
+		if prior, ok := previous[id]; ok && prior.Policy.IPv6 != candidate.Policy.IPv6 {
+			if interim == nil {
+				interim = maps.Clone(next)
+			}
+			delete(interim, id)
+		}
+	}
+	return interim
+}
+
 func (m *Manager) releaseListeners(ctx context.Context, previous, next listeners) error {
 	platform, ok := m.backend.(nativePlatform)
 	if !ok {
@@ -323,6 +334,19 @@ func (m *Manager) loadShared(ctx context.Context, e *sharedEngine, set listeners
 		if err := platform.checkNative(ctx, l, known && engineHandleAlive(e.handle)); err != nil {
 			return ErrNativeNotReady
 		}
+	}
+	if interim := beforeFamilyChange(previous, set); interim != nil && engineHandleAlive(e.handle) {
+		if err := m.loadShared(ctx, e, interim, previous, touched); err != nil {
+			return err
+		}
+		for id, l := range set {
+			if _, kept := interim[id]; !kept {
+				if err := platform.checkNative(ctx, l, false); err != nil {
+					return ErrNativeNotReady
+				}
+			}
+		}
+		previous = interim
 	}
 	transport := &http.Transport{Proxy: nil}
 	defer transport.CloseIdleConnections()
@@ -447,8 +471,11 @@ func (m *Manager) transitionLocked(ctx context.Context, item Interface, p Policy
 	defer cancel()
 	// A partial reload can leave either set of devices live. Check the
 	// ownership of retained listeners and clean up any newly added one.
-	possiblyLive := maps.Clone(next)
-	maps.Copy(possiblyLive, old)
+	possiblyLive := maps.Clone(old)
+	if possiblyLive == nil {
+		possiblyLive = listeners{}
+	}
+	maps.Copy(possiblyLive, next)
 	if restoreErr := m.loadShared(rollback, e, old, possiblyLive, &touched); restoreErr != nil {
 		m.failSharedLocked(e, "rollback failed")
 		return ErrRollbackFailed
@@ -519,10 +546,7 @@ func (m *Manager) setNativeLocked(ctx context.Context, item Interface, on, resta
 		return Interface{}, err
 	}
 	if on && !restart && m.engineFor(item.ID).active(item.ID) && item.State == StateRunning {
-		item.LogicalName, item.Revision = p.LogicalName, p.Revision
-		if p.Applied != nil {
-			item.RuleCount = len(p.Applied.Rules)
-		}
+		m.describeNative(ctx, &item, p)
 		return item, nil
 	}
 	op, cancel := detachedOperationContext(ctx, runtimeOperationTimeout)
@@ -558,6 +582,9 @@ func (m *Manager) setNativeLocked(ctx context.Context, item Interface, on, resta
 		failure, done := context.WithTimeout(context.Background(), 5*time.Second)
 		defer done()
 		_, _ = m.db.ExecContext(failure, `UPDATE interfaces SET state='error',last_error='native interface unavailable' WHERE id=?`, item.ID)
+	}
+	if err == nil {
+		m.describeNative(op, &item, p)
 	}
 	return item, err
 }

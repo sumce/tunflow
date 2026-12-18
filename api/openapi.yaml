@@ -635,7 +635,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: Interface already exists or core is not prepared
+          description: Interface already exists, TUN subnet in use, or core is not prepared
           content:
             application/json:
               schema:
@@ -1918,6 +1918,20 @@ components:
         logicalName:
           type: string
           description: Stable netifd name for native interfaces
+        configuredIPv4:
+          type: string
+          description: Reserved native TUN IPv4 host with prefix. Available even while stopped.
+        tunIPv4:
+          type: string
+          description: Observed IPv4 CIDR of the running, ownership-verified TUN. Not the public exit.
+        tunIPv6:
+          type: string
+          description: Observed IPv6 CIDR when enabled. Link-local addresses are excluded.
+        tunMTU: { type: integer, minimum: 1, description: Observed device MTU }
+        netifdProtocol:
+          type: string
+          enum: [tunflow, none]
+          description: Verified active OpenWrt mapping. A first install can use none until netifd loads the handler.
         ruleCount: { type: integer, minimum: 0 }
         revision: { type: integer, minimum: 0 }
         sourceIp:
@@ -2029,6 +2043,12 @@ components:
       properties:
         name: { type: string, minLength: 1, maxLength: 48 }
         exitMode: { const: policy }
+        tunIPv4:
+          type: string
+          description: >-
+            Optional on native creation only. Leave blank for automatic allocation or
+            specify the first host of an unused /30 in 198.18.0.0/15, except the
+            reserved 198.18.0.0/30. Example 198.18.0.9/30. Conflicts return HTTP 409.
         nodeId: { type: string }
     TargetId:
       type: string
@@ -2542,7 +2562,8 @@ components:
             `release_not_found`, `asset_not_found`, `rate_limited`,
             `upstream_error`, `invalid_metadata`, `upstream_timeout`,
             `download_busy`, `download_not_found`, `forbidden`,
-            `interface_not_found`, `interface_exists`, `core_not_prepared`,
+            `interface_not_found`, `interface_exists`, `invalid_tun_address`,
+            `tun_address_in_use`, `core_not_prepared`,
             `exit_unavailable`, `apply_failed_restored`, `rollback_failed`,
             `stale_policy`, `isolation_change`, `invalid_policy`, `native_not_ready`,
             `subscription_not_found`, `subscription_in_use`,

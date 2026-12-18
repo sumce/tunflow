@@ -7,7 +7,7 @@ type WireData = {
   points: Point[]
   move: (index: number, x: number, y: number) => void
   stop: () => void
-  insert?: () => void
+  lane?: number
 }
 export function Wire(props: EdgeProps<Edge<WireData>>) {
   const {
@@ -29,10 +29,13 @@ export function Wire(props: EdgeProps<Edge<WireData>>) {
     !points.length && sourcePosition === Position.Right && targetPosition === Position.Left
       ? autoPath(a, b, props.source, props.target, data?.obstacles ?? [])
       : undefined
+  const stacked = sourcePosition === Position.Right && targetPosition === Position.Right
+  const lane = Math.max(x, targetX) + 17 + Math.min(6, data?.lane ?? 0) * 6
   const path = points.length
     ? pathThrough(a, b, points)
-    : (route?.path ?? getSmoothStepPath({ ...props, borderRadius: 0 })[0])
-  const plus = route?.center ?? { x: (x + targetX) / 2, y: (y + targetY) / 2 }
+    : stacked
+      ? `M ${x},${y} H ${lane} V ${targetY} H ${targetX}`
+      : (route?.path ?? getSmoothStepPath({ ...props, borderRadius: 0 })[0])
   return (
     <>
       <BaseEdge path={path} markerEnd={markerEnd} style={style} interactionWidth={20} />
@@ -53,19 +56,6 @@ export function Wire(props: EdgeProps<Edge<WireData>>) {
           onLostPointerCapture={() => data?.stop()}
         />
       ))}
-      {selected && data?.insert && (
-        <g
-          className="tf-insert nopan"
-          transform={'translate(' + plus.x + ' ' + plus.y + ')'}
-          onClick={(e) => {
-            e.stopPropagation()
-            data.insert?.()
-          }}
-        >
-          <circle r="12" />
-          <path d="M-5 0 H5 M0 -5 V5" />
-        </g>
-      )}
     </>
   )
 }

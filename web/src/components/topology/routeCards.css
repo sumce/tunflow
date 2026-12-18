@@ -1,0 +1,501 @@
+/* The route rows share one outline. A port is positioned relative to its row. */
+.tf-flow .tf-block {
+  --rule-line: color-mix(in srgb, var(--border) 64%, transparent);
+  height: auto;
+  width: 334px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  color: var(--foreground);
+  background: var(--surface);
+  box-shadow:
+    0 2px 4px #12284506,
+    0 6px 18px #12284509;
+}
+.tf-flow .tf-block.interface {
+  width: 388px;
+}
+.tf-flow .tf-block:hover {
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--border));
+}
+.tf-flow .tf-block.chain > .react-flow__handle.target {
+  top: 30px;
+}
+.tf-flow .tf-block.frame {
+  border-width: 1px;
+}
+.tf-flow .tf-block.unused {
+  border-style: dashed;
+}
+.tf-flow .tf-block.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.tf-flow .tf-block .tf-symbol {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.tf-block .tf-dots {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  border-radius: 8px;
+  width: 28px;
+  height: 32px;
+  flex: none;
+}
+.tf-flow .tf-block .react-flow__handle.tf-append {
+  position: relative;
+  inset: auto;
+  transform: none;
+  width: 28px;
+  height: 32px;
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  cursor: pointer;
+}
+.tf-flow .tf-block .react-flow__handle.tf-append::after {
+  content: none;
+}
+.tf-flow .tf-block .react-flow__handle.tf-append svg {
+  pointer-events: none;
+}
+.tf-flow .tf-block .react-flow__handle.tf-append:hover,
+.tf-block .tf-dots:hover {
+  color: var(--accent);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.tf-iface-head,
+.tf-destination,
+.tf-chain-head,
+.tf-rule-bar,
+.tf-rule-bar > *,
+.tf-port-row,
+.tf-condition button,
+.tf-pick-route,
+.tf-chain-title,
+.tf-chain-summary,
+.tf-hop-name > span,
+.tf-iface-name > span,
+.tf-chain-stop,
+.tf-first-hop {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.tf-iface-head {
+  height: 80px;
+  padding: 0 14px 0 20px;
+  gap: 13px;
+  color: #fff;
+  margin: -1px -1px 1px;
+  background: #1e3a5f;
+  border-radius: 16px 16px 0 0;
+}
+.dark .tf-iface-head {
+  background: #203d60;
+}
+.tf-flow .tf-iface-head .tf-symbol {
+  background: #ffffff10;
+  border: 1px solid #ffffff25;
+  color: #9eece3;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+}
+.tf-iface-name,
+.tf-chain-title,
+.tf-hop-name,
+.tf-destination > button:first-of-type {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+.tf-iface-name > span {
+  gap: 11px;
+}
+.tf-flow .tf-block .tf-iface-name strong {
+  margin: 0;
+  font-size: 19px;
+  color: #fff;
+}
+.tf-iface-name em,
+.tf-hop-count {
+  flex: none;
+  font-size: 11px;
+  font-style: normal;
+  line-height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: #ffffff17;
+  color: #eef6ff;
+}
+.tf-iface-name code {
+  display: block;
+  font-size: 12px;
+  color: #c5d8ed;
+  margin-top: 2px;
+}
+.tf-flow .tf-iface-head .tf-dots,
+.tf-flow .tf-iface-head .tf-dots svg {
+  color: #e3eef9;
+}
+.tf-flow .tf-iface-head :focus-visible {
+  outline-color: white;
+}
+.tf-rule-bar {
+  height: 44px;
+  padding: 0 19px;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 550;
+}
+.tf-rule-bar span {
+  gap: 7px;
+}
+.tf-rule-bar b {
+  background: var(--surface-2);
+  color: var(--muted);
+  font-weight: 550;
+  min-width: 19px;
+  text-align: center;
+  border-radius: 6px;
+  padding: 0 4px;
+}
+.tf-rule-bar button {
+  height: 32px;
+  gap: 4px;
+  color: var(--accent);
+}
+.tf-port-row {
+  position: relative;
+  box-shadow: inset 0 1px var(--rule-line);
+  padding: 0 15px 0 18px;
+  gap: 10px;
+}
+.tf-port-row.fallback {
+  border-radius: 0 0 15px 15px;
+  background: color-mix(in srgb, var(--surface-2) 50%, var(--surface));
+}
+.tf-flow .tf-port-row.fallback > svg {
+  width: 25px;
+  color: var(--muted);
+}
+.tf-flow .tf-port-row.current,
+.tf-flow .tf-port-row:focus-within {
+  background: color-mix(in srgb, var(--accent-soft) 66%, var(--surface));
+}
+.tf-port-row.before {
+  box-shadow: inset 0 2px var(--accent);
+}
+.tf-port-row.after {
+  box-shadow: inset 0 -2px var(--accent);
+}
+.tf-flow .tf-block .tf-rule-index {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 25px;
+  height: 28px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--surface-2);
+  border-radius: 7px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  touch-action: none;
+  cursor: grab;
+}
+.tf-rule-index svg,
+.tf-rule-index:is(:hover, :active) span {
+  display: none;
+}
+.tf-flow .tf-rule-index:is(:hover, :active) svg {
+  display: block;
+  color: var(--accent);
+}
+.tf-condition {
+  min-width: 0;
+  flex: 1;
+  line-height: 1.4;
+}
+.tf-condition button {
+  max-width: 100%;
+  color: var(--muted);
+  text-align: left;
+  gap: 6px;
+  font-size: 12px;
+  height: 22px;
+}
+.tf-condition button span,
+.tf-condition button:last-child,
+.tf-chain-summary span,
+.tf-pick-route span,
+.tf-iface-name code {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tf-condition button:last-child {
+  display: block;
+  color: var(--foreground);
+  font-size: 15px;
+  font-weight: 600;
+  height: 24px;
+}
+.tf-flow .tf-condition button svg {
+  color: var(--warning);
+}
+.tf-condition i {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #d29b43;
+}
+.tf-condition button:hover,
+.tf-chain-title:hover,
+.tf-hop-name:hover strong,
+.tf-destination > button:hover strong,
+.tf-first-hop {
+  color: var(--accent);
+}
+.tf-rule-bar button:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.tf-pick-route {
+  max-width: 36%;
+  padding: 6px 9px 6px 11px;
+  border-radius: 8px;
+  color: var(--accent);
+  gap: 8px;
+  background: color-mix(in srgb, var(--accent-soft) 76%, var(--surface));
+  font-weight: 550;
+  font-size: 13px;
+}
+.tf-pick-route.empty {
+  color: var(--muted);
+  background: transparent;
+  outline: 1px dashed var(--border-strong);
+  outline-offset: -1px;
+}
+.tf-flow .tf-port-row .tf-pick-route svg,
+.tf-block .tf-hop-name svg {
+  flex: none;
+  color: currentColor;
+}
+.tf-pick-route:hover {
+  outline: 1px solid currentColor;
+  color: var(--accent);
+}
+.tf-flow .tf-block .tf-port-row .react-flow__handle {
+  right: -1px;
+  left: auto;
+  width: 14px;
+  height: 14px;
+  border-width: 2px;
+  color: var(--accent);
+  background: var(--surface);
+  border-color: currentColor;
+}
+.tf-flow .tf-block .tf-port-row .tf-open {
+  color: var(--wire);
+}
+.tf-flow .tf-block .tf-port-row .tf-bound,
+.tf-flow .tf-block .tf-port-row .react-flow__handle:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 2px var(--surface);
+}
+.tf-flow .tf-block .react-flow__handle::after {
+  content: '';
+  position: absolute;
+  inset: -8px;
+  border-radius: 50%;
+}
+.tf-port-row .tf-quick {
+  grid-template-columns: 40% minmax(0, 1fr);
+}
+.tf-port-row .tf-quick label {
+  min-width: 0;
+}
+.tf-port-row .tf-quick :is(input, select) {
+  height: 36px;
+}
+.tf-chain-head,
+.tf-destination {
+  height: 60px;
+  padding: 0 10px 0 15px;
+  gap: 4px;
+}
+.tf-destination {
+  gap: 10px;
+}
+.tf-chain-head {
+  box-shadow: inset 0 -1px var(--rule-line);
+}
+.tf-flow .tf-chain-head .tf-symbol,
+.tf-flow .tf-block.group .tf-symbol {
+  background: var(--indigo-soft);
+  color: var(--indigo);
+}
+.tf-chain-title {
+  gap: 5px;
+  margin-left: 6px;
+}
+.tf-block .tf-chain-title strong,
+.tf-block .tf-destination strong,
+.tf-block .tf-hop-name strong {
+  display: block;
+  font-size: 15px;
+  margin: 0;
+  line-height: 22px;
+}
+.tf-block .tf-hop-name small,
+.tf-block .tf-destination small {
+  display: block;
+  margin-top: 1px;
+  line-height: 18px;
+}
+.tf-hop-count {
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+}
+.tf-flow .tf-block.issue .tf-chain-title svg,
+.tf-flow .tf-block.issue .tf-destination small {
+  color: var(--warning);
+}
+.tf-hop-list {
+  position: relative;
+}
+.tf-chain-stop {
+  padding: 0 12px 0 20px;
+  gap: 12px;
+  position: relative;
+}
+.tf-chain-stop:not(:last-child)::before {
+  position: absolute;
+  left: 32px;
+  top: 50%;
+  content: '';
+  height: 100%;
+  width: 1.5px;
+  background: var(--border-strong);
+}
+.tf-step {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  z-index: 1;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.tf-hop-name > span {
+  gap: 6px;
+}
+.tf-hop-name svg {
+  color: var(--indigo);
+}
+.tf-stop-role {
+  font-size: 12px;
+  color: var(--muted);
+}
+.final .tf-stop-role {
+  color: var(--accent);
+}
+.final .tf-step {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.tf-chain-stop .tf-dots {
+  width: 22px;
+}
+.tf-in-between {
+  position: absolute;
+  bottom: -9px;
+  left: 24px;
+  display: grid;
+  place-items: center;
+  z-index: 2;
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 50%;
+}
+.tf-in-between::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+}
+.tf-in-between:hover {
+  color: var(--accent);
+  border-color: currentColor;
+}
+.tf-chain-summary,
+.tf-first-hop {
+  width: 100%;
+  height: 46px;
+  justify-content: center;
+  gap: 10px;
+  padding: 0 16px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--accent);
+}
+.tf-chain-summary svg {
+  flex: none;
+}
+.tf-block .tf-hop-name small {
+  max-width: 100%;
+}
+@media (max-width: 639px) {
+  .tf-flow .tf-block.interface {
+    width: 340px;
+  }
+  .tf-flow .tf-block:not(.interface) {
+    width: 340px;
+  }
+  .tf-port-row {
+    gap: 6px;
+    padding-inline: 13px;
+  }
+  .tf-condition button:last-child {
+    font-size: 14px;
+  }
+  .tf-flow .tf-block .tf-port-row .react-flow__handle {
+    height: 19px;
+    width: 19px;
+  }
+  .tf-pick-route {
+    font-size: 12px;
+  }
+  .tf-chain-head {
+    gap: 1px;
+  }
+}
+@media (pointer: coarse) {
+  .tf-dots,
+  .tf-rule-bar button,
+  .tf-pick-route {
+    min-height: 42px;
+  }
+  .tf-flow .tf-block .react-flow__handle::after {
+    inset: -13px;
+  }
+}

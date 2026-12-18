@@ -2,11 +2,10 @@ import { capture, instantiate, missingBindings } from './subgraphs'
 import { uid } from './editing'
 import { FrameDialog, RepairDialog } from './FrameDialog'
 import type { Frame, Template } from '../../lib/policy'
-import { setKinds, type MatchSet } from '../../lib/policy'
+import { setKinds } from '../../lib/policy'
 import { CanvasMenu, type Choice, type Menu } from './CanvasMenu'
 import { copyRules, moveRule, type History } from './editing'
 import { Wire } from './Wire'
-import { Ellipsis, Undo2, Redo2 } from 'lucide-react'
 import type { Policy } from '../../lib/policy'
 import { pathNames } from './paths'
 import {
@@ -23,18 +22,18 @@ import {
 } from '@xyflow/react'
 import {
   AlertCircle,
-  CornerDownRight,
   Globe2,
-  Network,
   Scan,
   Minus,
   Plus,
   LayoutGrid,
   Layers,
-  Link2,
   Route,
-  ChevronDown,
-  ArrowRight,
+  Undo2,
+  Redo2,
+  ShieldBan,
+  ArrowUpRight,
+  Box,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
@@ -51,48 +50,54 @@ import {
   type Rule,
   type Point,
 } from '../../lib/policy'
-import { Condition } from './Condition'
+import {
+  InterfaceCard,
+  ChainCard,
+  More,
+  type RouteList,
+  type HopList,
+  type RouteRow,
+} from './RouteCards'
+import {
+  arrangeTargets,
+  chainHeight,
+  firstPort,
+  portSource,
+  rowHeight,
+  targetHeight,
+  targetX,
+  visibleTargets,
+} from './canvasLayout'
 import { type Pick } from './TargetPicker'
 
 type Content = {
   more?: (at: Point) => void
   compatible?: boolean
+  stacked?: boolean
   frame?: Frame
-  kind: 'frame' | 'interface' | 'rule' | 'default' | 'exit' | 'group' | 'chain' | 'action'
+  kind: 'frame' | 'interface' | 'exit' | 'group' | 'chain' | 'action'
   label: string
   title: string
   detail: string
-  index?: number
-  stacked?: boolean
-  sets?: MatchSet[]
-  rule?: Rule
-  patch?: (next: Partial<Rule>) => void
-  editing?: boolean
-  focus?: (value: string) => void
-  pick?: Pick
-  hops?: { name: string; id: string; open: () => void }[]
-  pending?: boolean
-  previous?: string
+  routes?: RouteList
+  path?: HopList
   unused?: boolean
 }
 type Block = Node<Content & { issue?: string; active: boolean; inspect: () => void }, 'block'>
 
 function FlowBlock({ data, id }: NodeProps<Block>) {
   const { t } = useI18n()
-  const Icon =
-    data.kind === 'interface'
-      ? Network
-      : data.kind === 'group'
-        ? Layers
-        : data.kind === 'chain'
-          ? Link2
-          : data.kind === 'action'
-            ? Route
-            : data.kind === 'exit'
-              ? Globe2
-              : CornerDownRight
-  const destination = !!data.pick
-  const isExit = !destination && data.kind !== 'interface'
+  const Icon = data.frame
+    ? Box
+    : data.kind === 'group'
+      ? Layers
+      : data.kind === 'exit'
+        ? Globe2
+        : id === 'action:direct'
+          ? ArrowUpRight
+          : id === 'action:reject'
+            ? ShieldBan
+            : Route
   return (
     <div
       className={[
@@ -105,118 +110,42 @@ function FlowBlock({ data, id }: NodeProps<Block>) {
         .filter(Boolean)
         .join(' ')}
     >
-      {data.kind !== 'interface' && (
+      {!data.routes && (
         <Handle
           className={data.compatible ? 'tf-compatible' : ''}
           id="in"
           type="target"
-          position={Position.Left}
-          isConnectable={isExit && (!data.frame || !!data.frame.input)}
+          position={data.stacked ? Position.Right : Position.Left}
+          isConnectable={!data.frame || !!data.frame.input}
         />
       )}
-      <button
-        type="button"
-        className="tf-more nodrag"
-        aria-label={t('canvas.more')}
-        onClick={(e) => {
-          e.stopPropagation()
-          const rect = e.currentTarget.getBoundingClientRect()
-          data.more?.({ x: rect.left, y: rect.bottom })
-        }}
-      >
-        <Ellipsis size={17} />
-      </button>
-      <div className="tf-block-body">
-        {data.editing && data.rule && data.patch ? (
-          <Condition
-            sets={data.sets}
-            compact
-            focus
-            rule={data.rule}
-            patch={data.patch}
-            done={() => data.focus?.('')}
-          />
-        ) : (
-          <>
-            <button
-              type="button"
-              className="tf-block-label"
-              onClick={(e) => {
-                if (!e.ctrlKey && !e.metaKey && !e.shiftKey) data.inspect()
-              }}
-              aria-pressed={data.active}
-              title={t('canvas.inspect')}
-            >
-              {data.index ? <b>{String(data.index).padStart(2, '0')}</b> : <Icon size={16} />}
-              {data.label}
-              {data.issue ? (
-                <AlertCircle size={15} className="ml-auto" />
-              ) : data.pending ? (
-                <em>{t('canvas.candidate')}</em>
-              ) : data.unused ? (
-                <em>{t('canvas.unused')}</em>
-              ) : null}
-            </button>
-            <button
-              type="button"
-              className="tf-heading"
-              title={data.title}
-              onClick={(e) => {
-                if (!e.ctrlKey && !e.metaKey && !e.shiftKey) {
-                  if (data.rule) data.focus?.(id)
-                  else data.inspect()
-                }
-              }}
-            >
-              <strong>{data.title}</strong>
-            </button>
-            {destination ? (
-              <button
-                className="tf-route nodrag"
-                onClick={(e) => data.pick?.(id, e.currentTarget.getBoundingClientRect())}
-                title={data.previous || data.detail}
-              >
-                <span>{data.detail}</span>
-                <ChevronDown size={14} />
-              </button>
-            ) : data.hops?.length ? (
-              <div className="tf-hop-strip">
-                {data.hops.map((hop, i) => (
-                  <button key={i} className="nodrag" onClick={hop.open} title={hop.name}>
-                    {i > 0 && <ArrowRight size={12} />}
-                    <span>{hop.name}</span>
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <small title={data.detail}>{data.detail}</small>
-            )}
-          </>
-        )}
-      </div>
-      {(data.rule || data.kind === 'default') && (
-        <Handle id="order" type="target" position={Position.Top} isConnectable={false} />
+      {data.routes ? (
+        <InterfaceCard {...data} routes={data.routes} id={id} />
+      ) : data.path ? (
+        <ChainCard {...data} path={data.path} id={id} />
+      ) : (
+        <div className="tf-destination">
+          <span className="tf-symbol" title={data.label}>
+            <Icon size={18} />
+          </span>
+          <button
+            type="button"
+            title={data.label + ' · ' + data.title + ' · ' + data.detail}
+            onClick={(e) => {
+              if (!e.ctrlKey && !e.metaKey && !e.shiftKey) data.inspect()
+            }}
+            aria-pressed={data.active}
+          >
+            <strong>{data.title}</strong>
+            <small>{data.detail}</small>
+          </button>
+          {data.issue && <AlertCircle size={15} className="text-warning" />}
+          {data.unused && <span className="sr-only">{t('canvas.unused')}</span>}
+          <More open={data.more} label={data.title} />
+        </div>
       )}
-      {data.rule && (
-        <>
-          <Handle
-            id="miss"
-            type="source"
-            title={t('canvas.miss')}
-            position={Position.Bottom}
-            isConnectable={false}
-          />
-          <small className="tf-miss">{t('canvas.miss')}</small>
-        </>
-      )}
-      {data.kind !== 'action' && (
-        <Handle
-          id="out"
-          type="source"
-          title={data.rule ? t('canvas.hit') : t('canvas.addHop')}
-          position={data.stacked ? Position.Bottom : Position.Right}
-          isConnectable={!isExit || data.kind === 'chain' || !!data.frame?.output}
-        />
+      {data.frame?.output && (
+        <Handle id="out" type="source" position={Position.Right} title={data.frame.outLabel} />
       )}
     </div>
   )
@@ -244,7 +173,7 @@ type Props = {
   edit: (p: Policy, l?: Layout) => void
   removeMany: (ids: string[], replace?: boolean) => void
   addObject: (k: 'group' | 'chain', point?: Point) => void
-  addRule: (point?: Point, d?: Rule['direction']) => void
+  addRule: (d?: Rule['direction']) => void
   dropNode: (id: string, point: Point) => void
   issue: (id: string) => string | undefined
 }
@@ -291,6 +220,7 @@ export function PolicyFlow({
   const [menu, showMenu] = useState<Menu>()
   const [multi, setMulti] = useState<string[]>([])
   const [starting, setStarting] = useState('')
+  const [folded, setFolded] = useState<Record<string, boolean>>({})
   const [clipboard, setClipboard] = useState<Rule[]>([])
   const cancelled = useRef(false)
   const selectedIds = multi.length ? multi : selected ? [selected] : []
@@ -303,7 +233,8 @@ export function PolicyFlow({
   const templates = view.templates ?? []
   const frameById = (id: string) => frames.find((f) => f.id === id)
   const inbound = (id: string) => frameById(id)?.input ?? id
-  const outbound = (id: string) => frameById(id)?.output ?? id
+  const outbound = (id: string, handle?: string | null) =>
+    frameById(id)?.output ?? portSource(id, handle)
   const ruleById = (id: string) => draft.rules.find((r) => r.id === id)
   const ports = (items: string[]) => ({
     inputs: items
@@ -312,7 +243,9 @@ export function PolicyFlow({
     outputs: items.filter((id) => ruleById(id) || id.startsWith('chain:')),
   })
   function createFrame(ids: string[]) {
-    const items = ids.filter((id) => id !== 'interface' && id !== 'default' && !id.startsWith('frame:'))
+    const items = ids.filter(
+      (id) => id !== 'interface' && id !== 'default' && !id.startsWith('frame:'),
+    )
     for (const c of draft.chains ?? []) {
       if (c.hops.length >= 2 && c.hops.every((h) => items.includes(h)) && !items.includes(c.id))
         items.push(c.id)
@@ -371,27 +304,20 @@ export function PolicyFlow({
     layout({ ...view, positions, viewport: undefined, bends: {} })
     requestAnimationFrame(fitVisible)
   }
-  // Hidden group members still have planned coordinates. Never let them expand
-  // the fit bounds while collapsed, otherwise a small summary graph would be
-  // drawn tiny in the middle of a mostly empty canvas.
+  // Collapsed frames and internal chain hops must not expand the fit bounds.
   function fitVisible() {
     void flow?.fitView({ ...fit, nodes: blocks.filter((b) => !b.hidden).map(({ id }) => ({ id })) })
   }
   function copy(ids: string[]) {
     setClipboard(copyRules(draft.rules, ids))
   }
-  function paste(point?: Point) {
+  function paste() {
     if (!clipboard.length) return
     const extra = copyRules(
       clipboard,
       clipboard.map((r) => r.id),
     )
-    const positions = { ...view.positions }
-    if (point)
-      extra.forEach((r, i) => {
-        positions[r.id] = { x: point.x, y: point.y + 146 * i }
-      })
-    edit({ ...draft, rules: [...draft.rules, ...extra] }, { ...view, positions })
+    edit({ ...draft, rules: [...draft.rules, ...extra] })
     inspect('')
     setMulti(extra.map((r) => r.id))
     setEdge('')
@@ -399,12 +325,12 @@ export function PolicyFlow({
   const cards = (at: Point) => {
     const point = atFlow(at)
     const choices: Choice[] = [
-      ...(['source', 'destination', 'domain', 'suffix', 'keyword', 'geoip', ...setKinds] as const).map(
-        (d) => ({
-          label: t('canvas.rule') + ' · ' + t(d === 'device' ? 'canvas.deviceSet' : `canvas.${d}`),
-          run: () => addRule(point, d),
-        }),
-      ),
+      ...(
+        ['source', 'destination', 'domain', 'suffix', 'keyword', 'geoip', ...setKinds] as const
+      ).map((d) => ({
+        label: t('canvas.rule') + ' · ' + t(d === 'device' ? 'canvas.deviceSet' : `canvas.${d}`),
+        run: () => addRule(d),
+      })),
       { label: t('canvas.addGroup'), run: () => addObject('group', point) },
       { label: t('canvas.addChain'), run: () => addObject('chain', point) },
       ...(['direct', 'reject'] as const).map((kind) => ({
@@ -444,7 +370,10 @@ export function PolicyFlow({
           run: () =>
             layout({
               ...view,
-              templates: [...templates.filter((x) => x.frame.id !== frame.id), capture(frame, draft)],
+              templates: [
+                ...templates.filter((x) => x.frame.id !== frame.id),
+                capture(frame, draft),
+              ],
             }),
         },
         {
@@ -458,9 +387,6 @@ export function PolicyFlow({
       )
     } else if (wire) {
       const points = view.bends?.[wire.id] ?? []
-      const insert = wire.data?.insert
-      if (typeof insert === 'function')
-        choices.push({ label: t('canvas.insertHop'), run: () => insert() })
       choices.push({
         label: t('canvas.bend'),
         run: () => changePoint(wire.id, [...points, point]),
@@ -512,7 +438,11 @@ export function PolicyFlow({
       if (ids.some((key) => key !== 'default' && key !== 'interface'))
         choices.push({
           label: t(
-            selection ? 'canvas.deleteSelection' : ruleIndex >= 0 ? 'canvas.delete' : 'canvas.remove',
+            selection
+              ? 'canvas.deleteSelection'
+              : ruleIndex >= 0
+                ? 'canvas.delete'
+                : 'canvas.remove',
           ),
           key: 'Del',
           danger: true,
@@ -537,12 +467,12 @@ export function PolicyFlow({
         )
       choices.push(
         { label: t('canvas.cards'), run: () => cards(at) },
-        { label: t('canvas.addRule'), run: () => addRule(point) },
+        { label: t('canvas.addRule'), run: () => addRule() },
         {
           label: t('canvas.paste'),
           disabled: !clipboard.length,
           key: 'Ctrl V',
-          run: () => paste(point),
+          run: paste,
         },
         { label: t('canvas.arrange'), run: arrange },
       )
@@ -551,31 +481,7 @@ export function PolicyFlow({
   }
   function disconnect(w: Edge) {
     setEdge('')
-    const source = String(w.data?.originalSource ?? w.source)
-    const target = String(w.data?.originalTarget ?? w.target)
-    if (w.data?.member) {
-      edit({
-        ...draft,
-        groups: draft.groups?.map((g) =>
-          g.id === source
-            ? {
-                ...g,
-                members: g.members.filter((x) => x !== target),
-                selected: g.selected === target ? undefined : g.selected,
-              }
-            : g,
-        ),
-      })
-    } else if (w.data?.chain) {
-      edit({
-        ...draft,
-        chains: draft.chains?.map((c) =>
-          c.id === w.data?.chain
-            ? { ...c, hops: c.hops.map((h, i) => (i === w.data?.index ? '' : h)) }
-            : c,
-        ),
-      })
-    } else connect(source, '')
+    connect(String(w.data?.originalSource ?? w.source), '')
   }
   function shortcuts(e: KeyboardEvent) {
     if (
@@ -602,7 +508,11 @@ export function PolicyFlow({
       setEdge('')
     } else if (mod && k === 'c' && !window.getSelection()?.toString()) copy(selectedIds)
     else if (mod && k === 'v') paste()
-    else if (mod && k === 'a') setMulti(blocks.filter((b) => !b.hidden).map((b) => b.id))
+    else if (mod && k === 'a')
+      setMulti([
+        ...blocks.filter((b) => !b.hidden).map((b) => b.id),
+        ...draft.rules.map((r) => r.id),
+      ])
     else if (k === 'delete') {
       const wire = edges.find((w) => w.id === edge)
       if (wire?.selectable) disconnect(wire)
@@ -618,13 +528,9 @@ export function PolicyFlow({
   const used = targets(draft)
   const paths = new Map(used.map((id) => [id, dependencies(draft, id)]))
   function accepts(source: string, target: string, handle?: string | null) {
-    source = outbound(source)
     target = inbound(target)
     if (!source || !target || source === target || !ordered.includes(target)) return false
-    const group = draft.groups?.find((g) => g.id === source)
-    if (group)
-      return exits.has(target) && !group.members.includes(target) && (!handle || handle === 'member-in')
-    if (handle === 'member-in') return false
+    if (handle && handle !== 'in') return false
     const chain = draft.chains?.find((c) => c.id === source)
     if (chain) {
       const seen = new Set(dependencies(draft, chain.id))
@@ -639,85 +545,36 @@ export function PolicyFlow({
         )
       )
     }
-    return source === 'interface' || source === 'default' || draft.rules.some((r) => r.id === source)
+    return source === 'default' || draft.rules.some((r) => r.id === source)
   }
   function attach(source: string, target: string) {
-    source = outbound(source)
     target = inbound(target)
-    if (source.startsWith('group:'))
+    if (source.startsWith('chain:'))
       edit({
         ...draft,
-        groups: draft.groups?.map((g) =>
-          g.id === source
-            ? {
-                ...g,
-                members: [...g.members, target],
-                selected: g.mode === 'select' ? g.selected || target : undefined,
-              }
-            : g,
+        chains: draft.chains?.map((c) =>
+          c.id === source ? { ...c, hops: [...c.hops, target] } : c,
         ),
-      })
-    else if (source.startsWith('chain:'))
-      edit({
-        ...draft,
-        chains: draft.chains?.map((c) => (c.id === source ? { ...c, hops: [...c.hops, target] } : c)),
       })
     else connect(source, target)
   }
-  const levels = new Map<string, number>()
-  for (const c of draft.chains ?? [])
-    c.hops.forEach((id, i) => {
-      if (id) levels.set(id, Math.max(levels.get(id) ?? 0, i + 1))
-    })
-  // A proxy group is one component. Its members are configuration exposed by
-  // the Inspector/TargetPicker, never canvas nodes or membership wires. A member
-  // may still appear as an ordinary exit only when a rule, default, or chain
-  // references it directly.
-  const groupedMembers = new Set((draft.groups ?? []).flatMap((g) => g.members))
-  const directTargets = new Set([
-    ...used,
-    ...(draft.chains ?? []).flatMap((c) => c.hops),
-  ])
-  const ordered = Array.from(
-    new Set([
-      ...used,
-      ...(draft.chains ?? []).map((c) => c.id),
-      ...(draft.groups ?? []).map((g) => g.id),
-      ...levels.keys(),
-      ...Object.keys(view.positions).filter((x) => x === 'action:direct' || x === 'action:reject'),
-      ...view.nodes,
-    ]),
-  ).filter((id) => !groupedMembers.has(id) || directTargets.has(id))
+  const ordered = visibleTargets(draft, used, view.nodes, view.positions)
   const roots = new Set(used.filter((id) => paths.get(id)?.includes(selected)))
   const selectedRule = draft.rules.find((r) => r.id === selected)
   const highlighted = selectedRule?.nodeId ?? (selected === 'default' ? draft.defaultNodeId : '')
-  const step = mobile ? 142 : 146
-  const ruleX = mobile ? 36 : 294
-  const offsetY = mobile ? step : 0
-  const columns = new Map<number, string[]>()
-  for (const id of ordered) {
-    const depth = levels.get(id) ?? 0
-    columns.set(depth, [...(columns.get(depth) ?? []), id])
-  }
-  // A wide dependency column (for example hops from many independent chains)
-  // becomes a readable grid instead of one very tall column.
-  const rowsPerLane = 8
-  const depthX = new Map<number, number>()
-  let nextColumnX = mobile ? 292 : 606
-  for (const depth of Array.from(columns.keys()).sort((a, b) => a - b)) {
-    depthX.set(depth, nextColumnX)
-    const lanes = Math.max(1, Math.ceil((columns.get(depth)?.length ?? 0) / rowsPerLane))
-    nextColumnX += lanes * 312
-  }
-  const mid =
-    offsetY +
-    (Math.max(draft.rules.length, ...Array.from(columns.values(), (c) => c.length - 1)) * step) / 2
-  const ruleStart = mid - (draft.rules.length * step) / 2
+  const rows = [...draft.rules.map((r) => r.nodeId), draft.defaultNodeId]
+  const sizes = new Map(
+    (draft.chains ?? []).map((c) => [
+      c.id,
+      chainHeight(c.hops.length, c.hops.length > 0 && !!folded[c.id]),
+    ]),
+  )
+  const positions = arrangeTargets(
+    rows,
+    ordered.map((id) => ({ id, height: sizes.get(id) ?? targetHeight })),
+    mobile,
+  )
   const oldRules = new Map(doc.applied?.rules.map((r) => [r.id, r]))
-  function targetDetail(id: string) {
-    const g = draft.groups?.find((g) => g.id === id)
-    return g ? g.name + ' · ' + t(`canvas.${g.mode}`) : name(id)
-  }
   function block(id: string, x: number, y: number, data: Content) {
     autoPositions[id] = { x, y }
     blocks.push({
@@ -729,17 +586,13 @@ export function PolicyFlow({
       data: {
         ...data,
         more: (at) => open(at, id),
+        stacked:
+          mobile &&
+          !data.frame &&
+          (view.positions[id]?.x ?? x) < (view.positions.interface?.x ?? 0) + 350,
         compatible: accepts(starting, id, 'in'),
-        sets: draft.sets,
-        issue:
-          data.rule && !condition(data.rule).trim()
-            ? t('canvas.fill')
-            : issue(id === 'default' ? 'interface' : id),
-        active:
-          selected === id ||
-          highlighted === id ||
-          !!(highlighted && paths.get(highlighted)?.includes(id)) ||
-          roots.has(id),
+        issue: id === 'interface' ? undefined : issue(id),
+        active: selected === id || highlighted === id || roots.has(id),
         inspect: () => {
           setEdge('')
           setMulti([id])
@@ -751,171 +604,177 @@ export function PolicyFlow({
       deletable: false,
     })
   }
-  function wire(
-    source: string,
-    target: string,
-    kind: 'route' | 'member' | 'miss' | 'hop' = 'route',
-    chain?: string,
-    index = 0,
-  ) {
+  function wire(source: string, target: string) {
     if (!target) return
-    if (!source) return
-    const fixed = source === 'interface' || kind === 'miss'
-    const member = kind === 'member'
-    const id =
-      (chain ? chain + '/' + index + '/' : member ? 'member/' : kind === 'miss' ? 'miss/' : '') +
-      source +
-      '/' +
-      target
-    const insert =
-      chain && index > 0 && (draft.chains?.find((c) => c.id === chain)?.hops.length ?? 8) < 8
-        ? () => pick('insert/' + chain, undefined, undefined, index)
-        : undefined
+    const id = source + '/' + target
     const active =
       edge === id ||
-      [source, target].includes(selected) ||
-      (selected === 'interface' && source === 'default') ||
-      roots.has(target) ||
-      (fixed &&
-        (target === 'default'
-          ? roots.has(draft.defaultNodeId)
-          : draft.rules.some((r) => r.id === target && roots.has(r.nodeId))))
-    const color = active ? 'var(--accent)' : member ? 'var(--tf-member)' : 'var(--wire)'
+      [source, target, 'interface'].includes(selected) ||
+      multi.includes(source) ||
+      (!highlighted && roots.has(target))
+    const color = active ? 'var(--accent)' : 'var(--wire)'
     edges.push({
       id,
-      source,
+      source: 'interface',
       target,
       type: 'orthogonal',
-      sourceHandle: member ? 'member' : kind === 'miss' ? 'miss' : 'out',
-      targetHandle: member ? 'member-in' : kind === 'miss' ? 'order' : 'in',
+      sourceHandle: source,
+      targetHandle: 'in',
       data: {
-        member,
-        chain,
-        index,
-        insert,
         originalSource: source,
-        originalTarget: target,
+        lane: Math.max(0, used.length - 1 - used.indexOf(target)),
         points: view.bends?.[id] ?? [],
         stop: endDrag,
         move: (i: number, x: number, y: number) =>
           changePoint(
             id,
-            (view.bends?.[id] ?? []).map((p, j) => (i === j ? atFlow({ x, y }) : p)),
+            (view.bends?.[id] ?? []).map((p, j) => (j === i ? atFlow({ x, y }) : p)),
             true,
           ),
       },
-      reconnectable: fixed || chain || member ? false : 'target',
+      reconnectable: 'target',
       deletable: false,
-      selectable: !fixed,
+      selectable: true,
       selected: edge === id,
-      focusable: !fixed,
-      style: {
-        stroke: color,
-        strokeWidth: active ? 2.5 : 1.7,
-        strokeDasharray: member ? '5 4' : undefined,
-      },
-      markerEnd: member ? undefined : { type: MarkerType.ArrowClosed, color, width: 16, height: 16 },
+      focusable: true,
+      style: { stroke: color, strokeWidth: active ? 2.25 : 1.7 },
+      markerEnd: { type: MarkerType.ArrowClosed, color, width: 14, height: 14 },
     })
   }
-  block('interface', 0, mobile ? 0 : mid, {
-    stacked: mobile,
+  function route(r: Rule | undefined, i: number): RouteRow {
+    const id = r?.id ?? 'default'
+    const target = r ? r.nodeId : draft.defaultNodeId
+    const old = r ? oldRules.get(id) : undefined
+    const before = r ? old?.nodeId : doc.applied?.defaultNodeId
+    const error = r && !condition(r).trim() ? t('canvas.fill') : issue(r ? id : 'interface')
+    wire(id, target)
+    return {
+      id,
+      rule: r,
+      target,
+      label: r
+        ? t(r.direction === 'device' ? 'canvas.deviceSet' : `canvas.${r.direction}`)
+        : t('canvas.default'),
+      title: r
+        ? draft.sets?.find((s) => s.id === r.value)?.name ||
+          condition(r) ||
+          (isIP(r) ? t('canvas.newRule') : t('canvas.fill'))
+        : t('canvas.other'),
+      detail: name(target),
+      previous:
+        doc.runningRevision && before
+          ? t('canvas.activePath') + ' · ' + previous(before)
+          : undefined,
+      pending: r
+        ? JSON.stringify(r) !== JSON.stringify(old) || doc.applied?.rules[i]?.id !== r.id
+        : target !== before,
+      issue: error,
+      editing: focus === id,
+      edit: r && !setKinds.some((kind) => kind === r.direction) ? () => focusRule(id) : undefined,
+      patch: (next) => patchRule(id, next),
+      active:
+        selected === id ||
+        multi.includes(id) ||
+        edge === id + '/' + target ||
+        (!!target && !highlighted && roots.has(target)),
+      inspect: (extend) => {
+        setEdge('')
+        if (extend) {
+          setMulti((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]))
+        } else {
+          setMulti([id])
+          inspect(id)
+        }
+      },
+      more: (at) => open(at, id),
+    }
+  }
+  block('interface', 0, 0, {
     kind: 'interface',
     title: draft.name || '—',
     label: t('nav.interfaces'),
     detail: doc.logicalName,
-  })
-  draft.rules.forEach((r, i) => {
-    const old = oldRules.get(r.id)
-    const empty = !condition(r).trim()
-    block(r.id, ruleX, ruleStart + i * step, {
-      kind: 'rule',
-      index: i + 1,
-      rule: r,
-      patch: (next) => patchRule(r.id, next),
-      editing: focus === r.id,
-      focus: focusRule,
+    routes: {
+      rows: [...draft.rules.map(route), route(undefined, draft.rules.length)],
+      sets: draft.sets,
+      add: () => addRule(),
+      done: () => focusRule(''),
+      move: (id, step) => {
+        const next = moveRule(draft, id, step)
+        if (next !== draft) edit(next)
+      },
       pick,
-      title:
-        draft.sets?.find((s) => s.id === r.value)?.name ||
-        condition(r) ||
-        (isIP(r) ? t('canvas.newRule') : t('canvas.fill')),
-      label: t(r.direction === 'device' ? 'canvas.deviceSet' : `canvas.${r.direction}`),
-      detail: (r.nodeId && issue(r.id)) || targetDetail(r.nodeId),
-      previous:
-        old && doc.runningRevision ? t('canvas.activePath') + ' · ' + previous(old.nodeId) : undefined,
-      pending:
-        !empty && (JSON.stringify(r) !== JSON.stringify(old) || doc.applied?.rules[i]?.id !== r.id),
-    })
-    if (i === 0) wire('interface', r.id)
-    wire(r.id, draft.rules[i + 1]?.id ?? 'default', 'miss')
-    wire(r.id, r.nodeId)
+    },
   })
-  block('default', ruleX, ruleStart + draft.rules.length * step, {
-    kind: 'default',
-    label: t('canvas.default'),
-    title: t('canvas.other'),
-    pick,
-    pending: draft.defaultNodeId !== doc.applied?.defaultNodeId,
-    previous:
-      doc.runningRevision && doc.applied
-        ? t('canvas.activePath') + ' · ' + previous(doc.applied.defaultNodeId)
-        : undefined,
-    detail: targetDetail(draft.defaultNodeId),
-  })
-  if (!draft.rules.length) wire('interface', 'default')
-  wire('default', draft.defaultNodeId)
-  for (const chain of draft.chains ?? [])
-    chain.hops.forEach((h, i) => wire(i ? chain.hops[i - 1] : chain.id, h, 'hop', chain.id, i))
-  ordered.forEach((id) => {
-    const depth = levels.get(id) ?? 0
-    const column = columns.get(depth)!
-    const i = column.indexOf(id)
-    const lane = Math.floor(i / rowsPerLane)
-    const row = i % rowsPerLane
-    const rows = Math.min(rowsPerLane, column.length - lane * rowsPerLane)
-    const depthStart = depthX.get(depth) ?? (mobile ? 292 : 606)
+  function describe(id: string) {
+    const group = draft.groups?.find((g) => g.id === id)
+    if (group)
+      return (
+        t(`canvas.${group.mode}`) +
+        ' · ' +
+        t('canvas.groupMemberCount', { count: group.members.length })
+      )
     const node = exits.get(id)
-    const g = draft.groups?.find((x) => x.id === id)
-    const chain = draft.chains?.find((x) => x.id === id)
-    const status = doc.groupStatus?.find((x) => x.id === id && !x.chainId)
-    const action = id.startsWith('action:')
-    const kind = g ? 'group' : chain ? 'chain' : action ? 'action' : 'exit'
-    const detail = g
-      ? g.members.length === 0
-        ? t('canvas.empty_group')
-        : t('canvas.groupMemberCount', { count: g.members.length })
-      : chain
-        ? t('canvas.short_chain')
-        : node
-          ? node.type.toUpperCase() +
-            ' · ' +
-            (node.sources[0]?.subscriptionName || t(node.detached ? 'canvas.detached' : 'canvas.manual'))
-          : id === 'action:direct'
-            ? 'DIRECT'
-            : id === 'action:reject'
-              ? 'REJECT'
-              : id === 'action:original'
-                ? t('canvas.notReady')
-                : t('canvas.missing_node')
-    block(id, depthStart + lane * 312, mid + (row - (rows - 1) / 2) * step, {
-      kind,
-      title: name(id),
-      label: g
-        ? t('canvas.group') +
+    return node
+      ? node.type.toUpperCase() +
           ' · ' +
-          t(`canvas.${g.mode}`) +
-          (status?.current ? ' · ' + name(status.current) : '')
+          (node.sources[0]?.subscriptionName ||
+            t(node.detached ? 'canvas.detached' : 'canvas.manual'))
+      : id === 'action:direct'
+        ? 'DIRECT'
+        : id === 'action:reject'
+          ? 'REJECT'
+          : id === 'action:original'
+            ? t('canvas.notReady')
+            : t(id ? 'canvas.missing_node' : 'canvas.choose')
+  }
+  ordered.forEach((id) => {
+    const group = draft.groups?.find((x) => x.id === id)
+    const chain = draft.chains?.find((x) => x.id === id)
+    const status = group && doc.groupStatus?.find((x) => x.id === id && !x.chainId)
+    const action = id.startsWith('action:')
+    const { x, y } = positions[id]
+    block(id, x, y, {
+      kind: group ? 'group' : chain ? 'chain' : action ? 'action' : 'exit',
+      title: name(id),
+      label: group
+        ? t('canvas.group')
         : chain
-          ? t('canvas.chain') + ' · ' + chain.hops.length
+          ? t('canvas.hopCount', { count: chain.hops.length })
           : action
             ? t('canvas.action')
             : t('canvas.node'),
-      detail: issue(id) || detail,
+      detail:
+        issue(id) ||
+        (chain
+          ? t('canvas.chain')
+          : describe(id) + (status?.current ? ' · ' + name(status.current) : '')),
       unused: ![...paths.values()].some((ids) => ids.includes(id)),
-      hops: chain?.hops.map((h) => ({ id: h, name: name(h), open: () => inspect(h || id) })),
+      path: chain && {
+        hops: chain.hops.map((h, i) => ({
+          id: h,
+          name: name(h),
+          group: h.startsWith('group:'),
+          detail: describe(h),
+          issue: issue(h),
+          open: () => {
+            if (!h) return pick(id, undefined, undefined, i)
+            setMulti([])
+            setEdge('')
+            inspect(h)
+          },
+        })),
+        pick,
+        folded: chain.hops.length > 0 && !!folded[id],
+        toggle: () => setFolded((prev) => ({ ...prev, [id]: !prev[id] })),
+      },
     })
   })
   const hiddenBy = new Map<string, string>()
+  const lastTarget = Math.max(
+    0,
+    ...ordered.map((id) => positions[id].y + (sizes.get(id) ?? targetHeight)),
+  )
   frames.forEach((f, i) => {
     const chain = draft.chains?.find((c) => f.items.includes(c.id))
     const output = chain?.hops.at(-1)
@@ -930,10 +789,15 @@ export function PolicyFlow({
             draft.rules.some((r) => r.nodeId === id && !f.items.includes(r.id)) ||
             draft.groups?.some((g) => g.members.includes(id) && !f.items.includes(g.id)) ||
             draft.chains?.some((c) => c.hops.includes(id) && !f.items.includes(c.id)))
-        if (!external && !hiddenBy.has(id) && !frames.some((x) => x.id !== f.id && x.items.includes(id)))
+        if (
+          !external &&
+          !hiddenBy.has(id) &&
+          !frames.some((x) => x.id !== f.id && x.items.includes(id))
+        )
           hiddenBy.set(id, f.id)
       }
-    block(f.id, ruleX + 312, mid + step * (i + 1), {
+    const at = f.collapsed && positions[f.input]
+    block(f.id, at ? at.x : targetX, at ? at.y : lastTarget + 24 + 80 * i, {
       kind: 'frame',
       frame: f,
       title: f.name,
@@ -959,25 +823,17 @@ export function PolicyFlow({
     .map((b) => ({
       id: b.id,
       ...b.position,
-      width: b.measured?.width ?? (mobile ? 218 : 244),
-      height: b.measured?.height ?? (mobile ? 120 : 108),
+      width: b.measured?.width ?? (mobile ? 340 : b.data.routes ? 388 : 334),
+      height: b.measured?.height ?? sizes.get(b.id) ?? targetHeight,
     }))
   for (const w of edges) {
     if (w.data) w.data.obstacles = obstacles
-    const a = hiddenBy.get(w.source),
-      b = hiddenBy.get(w.target)
-    if (a && a === b) {
-      w.hidden = true
-      continue
-    }
-    if (a) {
-      w.source = a
-      w.sourceHandle = 'out'
-      w.reconnectable = false
-    }
-    if (b) {
-      w.target = b
+    // Even a legacy frame containing rule IDs leaves the interface's ports intact.
+    const mapped = hiddenBy.get(w.target)
+    if (mapped) {
+      w.target = mapped
       w.targetHandle = 'in'
+      w.reconnectable = false
     }
   }
   useEffect(() => {
@@ -990,33 +846,39 @@ export function PolicyFlow({
     setMeasured(new Map([...measured].filter(([id]) => present.has(id))))
   }
   const hasViewport = !!view.viewport
+  const phoneLayout = mobile && !view.viewport && !Object.keys(view.positions).length
+  const phoneZoom = Math.min(1, (window.innerWidth - 38) / (370 + Math.min(6, used.length) * 6))
   const lastCount = useRef(blocks.length)
   useEffect(() => {
     const el = container.current
     if (!el) return
     const added = lastCount.current < blocks.length
     lastCount.current = blocks.length
-    if (added && !hasViewport && !selected) requestAnimationFrame(() => void flow?.fitView(fit))
+    if (added && !mobile && !hasViewport && !selected)
+      requestAnimationFrame(() => void flow?.fitView(fit))
     const observer = new ResizeObserver(() => {
       const api = flow
       if (!api) return
       if (!selected && !focus) return
-      const node = api.getNode(focus || selected)
+      const key = focus || selected
+      const index =
+        key === 'default' ? draft.rules.length : draft.rules.findIndex((r) => r.id === key)
+      const node = api.getNode(index >= 0 ? 'interface' : key)
       if (!node) return
       const { x, y, zoom } = api.getViewport()
       const left = x + node.position.x * zoom
-      const top = y + node.position.y * zoom
+      const top =
+        y + (node.position.y + (index < 0 ? 0 : firstPort + (index - 0.5) * rowHeight)) * zoom
+      const height = index < 0 ? (node.measured?.height ?? targetHeight) : rowHeight
       const dx =
         Math.max(12 - left, 0) +
         Math.min(el.clientWidth - 12 - left - (node.measured?.width ?? 218) * zoom, 0)
-      const dy =
-        Math.max(12 - top, 0) +
-        Math.min(el.clientHeight - 60 - top - (node.measured?.height ?? 108) * zoom, 0)
+      const dy = Math.max(12 - top, 0) + Math.min(el.clientHeight - 60 - top - height * zoom, 0)
       if (dx || dy) void api.setViewport({ x: x + dx, y: y + dy, zoom })
     })
     observer.observe(el)
     return () => observer.disconnect()
-  }, [selected, focus, blocks.length, hasViewport, mobile, flow])
+  }, [selected, focus, blocks.length, hasViewport, mobile, flow, draft.rules])
 
   const fitAll = () => {
     fitVisible()
@@ -1082,11 +944,11 @@ export function PolicyFlow({
         onSelectionDragStop={endDrag}
         onConnectStart={(_, info) => {
           cancelled.current = false
-          setStarting(info.nodeId ?? '')
+          setStarting(outbound(info.nodeId ?? '', info.handleId))
         }}
         onReconnectStart={(_, w) => {
           cancelled.current = false
-          setStarting(w.source)
+          setStarting(String(w.data?.originalSource ?? w.source))
         }}
         onReconnectEnd={() => setStarting('')}
         forceColorMode={theme}
@@ -1094,9 +956,11 @@ export function PolicyFlow({
           setFlow(api)
           setZoom(api.getZoom())
         }}
-        fitView={!view.viewport}
+        fitView={!view.viewport && !phoneLayout}
         fitViewOptions={fit}
-        defaultViewport={view.viewport}
+        defaultViewport={
+          view.viewport ?? (phoneLayout ? { x: 12, y: 15, zoom: phoneZoom } : undefined)
+        }
         autoPanOnNodeDrag={false}
         minZoom={0.15}
         maxZoom={2}
@@ -1136,12 +1000,7 @@ export function PolicyFlow({
               if (changes.getByType('position').length === 1)
                 for (const w of edges) {
                   const from = w.source === c.id
-                  if (
-                    w.sourceHandle === 'miss' ||
-                    w.sourceHandle === 'member' ||
-                    (!from && w.target !== c.id)
-                  )
-                    continue
+                  if (!from && w.target !== c.id) continue
                   const neighbor = blocks.find((b) => b.id === (from ? w.target : w.source))
                   if (!neighbor) continue
                   const anchor = (id: string, src: boolean) => {
@@ -1152,7 +1011,8 @@ export function PolicyFlow({
                       handles?.[0]
                     return h ? h.y + h.height / 2 : (measured.get(id)?.height ?? 108) / 2
                   }
-                  const aligned = neighbor.position.y + anchor(neighbor.id, !from) - anchor(c.id, from)
+                  const aligned =
+                    neighbor.position.y + anchor(neighbor.id, !from) - anchor(c.id, from)
                   if (Math.abs(c.position.y - aligned) < distance) {
                     distance = Math.abs(c.position.y - aligned)
                     y = aligned
@@ -1179,29 +1039,33 @@ export function PolicyFlow({
             setMulti([])
           }
         }}
-        isValidConnection={(c) => accepts(c.source, c.target, c.targetHandle)}
+        isValidConnection={(c) =>
+          accepts(outbound(c.source, c.sourceHandle), c.target, c.targetHandle)
+        }
         onConnectEnd={(event, state) => {
           setStarting('')
           if (cancelled.current) return
-          if (!state.fromNode || state.fromHandle?.type !== 'source' || state.toNode || !flow) return
+          if (!state.fromNode || state.fromHandle?.type !== 'source' || state.toNode || !flow)
+            return
           const pointer = 'changedTouches' in event ? event.changedTouches[0] : event
           if (!pointer) return
           const pane = document.elementFromPoint(pointer.clientX, pointer.clientY)
           if (!pane?.closest('.react-flow__pane') || pane.closest('.react-flow__node')) return
           const point = flow.screenToFlowPosition({ x: pointer.clientX, y: pointer.clientY })
-          const source = outbound(state.fromNode.id)
+          const source = outbound(state.fromNode.id, state.fromHandle.id)
+          if (!source) return
           const hop = draft.chains?.find((c) => c.id === source)?.hops.length
           if (hop === 8) return
           pick(
-            source.startsWith('group:') ? 'member/' + source : source,
+            source,
             new DOMRect(pointer.clientX, pointer.clientY, 0, 0),
-            point,
+            hop === undefined ? point : undefined,
             hop,
           )
         }}
         onConnect={(c) => {
           setEdge('')
-          if (!cancelled.current) attach(c.source, c.target)
+          if (!cancelled.current) attach(outbound(c.source, c.sourceHandle), c.target)
         }}
         onReconnect={(old, c) => {
           setEdge('')
@@ -1236,7 +1100,9 @@ export function PolicyFlow({
           close={() => editFrame(undefined)}
         />
       )}
-      {menu && <CanvasMenu key={String(menu.search)} menu={menu} close={() => showMenu(undefined)} />}
+      {menu && (
+        <CanvasMenu key={String(menu.search)} menu={menu} close={() => showMenu(undefined)} />
+      )}
       <div className="tf-zoom">
         <button
           title={t('canvas.undo')}

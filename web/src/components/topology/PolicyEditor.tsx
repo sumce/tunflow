@@ -406,12 +406,9 @@ export function PolicyEditor({ item, items, library, choose, create, reload }: P
     focusRule('')
   }
   const remove = () => removeMany([selected])
-  const addRule = (point?: Point, direction: Policy['rules'][number]['direction'] = 'source') => {
+  const addRule = (direction: Policy['rules'][number]['direction'] = 'source') => {
     const key = uid('r_')
-    edit(
-      { ...draft, rules: [...draft.rules, { id: key, direction, cidr: '', nodeId: '' }] },
-      point ? { ...layout, positions: { ...layout.positions, [key]: point } } : layout,
-    )
+    edit({ ...draft, rules: [...draft.rules, { id: key, direction, cidr: '', nodeId: '' }] })
     if (direction.includes('-set') || direction === 'device') inspect(key)
     else {
       inspect('')

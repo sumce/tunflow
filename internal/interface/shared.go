@@ -24,6 +24,7 @@ var ErrNativeNotReady = errors.New("interface: native listener or netifd unavail
 type nativeListener struct {
 	ID, Device, Logical, Address string
 	Policy                       routing.Policy
+	Geo                          geoSnapshot
 }
 
 func listenerFor(item Interface, p PolicyDocument) nativeListener {
@@ -31,6 +32,7 @@ func listenerFor(item Interface, p PolicyDocument) nativeListener {
 		Address: fmt.Sprintf("198.%d.%d.%d/30", 18+p.Slot/16384, (p.Slot/64)%256, (p.Slot%64)*4+1)}
 	if p.Applied != nil {
 		l.Policy = *p.Applied
+		l.Geo = p.Geo
 	}
 	return l
 }
@@ -68,9 +70,12 @@ func policyProxy(kind string) bool {
 }
 
 func (m *Manager) sharedConfig(ctx context.Context, set listeners) ([]byte, error) {
-	var inbound, proxies []map[string]any
+	var inbound []map[string]any
+	var b outbounds
+	providers := map[string]any{}
+	sniff := false
 	sub := make(map[string][]string)
-	seen := make(map[string]bool)
+
 	for _, id := range slices.Sorted(maps.Keys(set)) {
 		l := set[id]
 		rule := "tf-rules-" + id
@@ -79,34 +84,50 @@ func (m *Manager) sharedConfig(ctx context.Context, set listeners) ([]byte, erro
 			"auto-route": false, "auto-detect-interface": false, "auto-redirect": false,
 			"inet4-address": []string{l.Address}, "mtu": 1500, "rule": rule,
 		})
-		available := make(map[string]bool)
+		available := map[string]bool{}
 		for _, nodeID := range l.Policy.References() {
 			available[nodeID] = true
-			if seen[nodeID] {
-				continue
-			}
-			node, err := m.requireNode(ctx, nodeID)
-			kind, _ := node.Config["type"].(string)
-			if err != nil || !policyProxy(node.Type) || !policyProxy(kind) {
-				return nil, ErrInvalidPolicy
-			}
-			cfg := maps.Clone(node.Config)
-			cfg["name"] = routing.ProxyName(nodeID)
-			proxies = append(proxies, cfg)
-			seen[nodeID] = true
 		}
 		normalized, issues := routing.Normalize(l.Policy, available)
 		if !routing.Valid(issues) {
 			return nil, ErrInvalidPolicy
 		}
-		sub[rule] = normalized.Compile()
+		names, err := b.add(ctx, m, id, normalized, normalized.Targets())
+		if err != nil {
+			return nil, err
+		}
+		prefix := "tf-geo-" + id + "-"
+		for _, r := range normalized.Rules {
+			switch r.Direction {
+			case "domain", "suffix", "keyword":
+				sniff = true
+			case "geoip":
+				if len(l.Geo[r.Value]) == 0 {
+					return nil, ErrInvalidPolicy
+				}
+				providers[prefix+r.Value] = map[string]any{"type": "inline", "behavior": "ipcidr", "payload": l.Geo[r.Value]}
+			}
+		}
+		sub[rule] = normalized.Compile(func(target string) string { return names[target] }, prefix)
 	}
-	return yaml.Marshal(map[string]any{
+	cfg := map[string]any{
 		"mode": "rule", "ipv6": false, "log-level": "silent", "allow-lan": false,
-		"dns": map[string]any{"enable": false}, "proxies": proxies, "listeners": inbound,
+		"dns": map[string]any{"enable": false}, "proxies": b.proxies, "listeners": inbound,
+		"proxy-groups": b.groups, "profile": map[string]bool{"store-selected": false},
 		"sub-rules": sub, "rules": []string{"MATCH,REJECT"},
 		"external-controller": fmt.Sprintf("127.0.0.1:%d", m.shared.port), "secret": m.shared.secret,
-	})
+	}
+	if len(providers) > 0 {
+		cfg["rule-providers"] = providers
+	}
+	if sniff {
+		cfg["sniffer"] = map[string]any{"enable": true, "parse-pure-ip": true, "override-destination": false,
+			"sniff": map[string]any{
+				"HTTP": map[string]any{"ports": []int{80, 8080, 8000, 8888}, "override-destination": false},
+				"TLS":  map[string]any{"ports": []int{443, 8443}, "override-destination": false},
+			}}
+	}
+	return yaml.Marshal(cfg)
 }
 
 func (m *Manager) prepareShared(ctx context.Context, version string) error {
@@ -275,17 +296,10 @@ func (m *Manager) transitionLocked(ctx context.Context, item Interface, p Policy
 		}
 		next[item.ID] = listenerFor(item, p)
 		if prior, live := old[item.ID]; live {
-			// Probe newly introduced exits while the old policy is still serving.
-			for _, id := range p.Applied.References() {
-				if slices.Contains(prior.Policy.References(), id) {
-					continue
-				}
-				node, err := m.requireNode(ctx, id)
-				if err != nil {
-					return ErrInvalidPolicy
-				}
+			// Probe the full changed path while the old listeners still serve.
+			for _, target := range p.Applied.ChangedTargets(prior.Policy) {
 				probe, cancel := context.WithTimeout(ctx, exitPreflightTimeout)
-				_, err = m.probeNode(probe, m.coreBinaryPath(m.shared.version), node, true)
+				err := m.probePath(probe, m.coreBinaryPath(m.shared.version), item.ID, *p.Applied, target)
 				cancel()
 				if err != nil {
 					return ErrExitUnavailable

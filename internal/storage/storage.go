@@ -405,6 +405,13 @@ var migrations = []migration{
 			return nil
 		},
 	},
+	{
+		version: 7, name: "pin destination GeoIP data to committed policy",
+		apply: func(ctx context.Context, tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `ALTER TABLE interface_policies ADD COLUMN geo_snapshot TEXT NOT NULL DEFAULT 'null'`)
+			return err
+		},
+	},
 }
 
 // latestSchemaVersion is the highest migration version this binary supports.

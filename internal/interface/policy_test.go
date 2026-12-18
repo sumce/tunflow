@@ -3,7 +3,11 @@ package iface
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"gopkg.in/yaml.v3"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -105,5 +109,107 @@ func TestCanvasDraftAndSharedRules(t *testing.T) {
 	p, err = m.Policy(ctx, office.ID)
 	if err != nil || p.Applied.Rules[0].NodeID != "hk" || p.Draft.Rules[0].NodeID != "us" || p.Revision != 1 {
 		t.Fatalf("failed apply lost state: %+v %v", p, err)
+	}
+}
+
+func TestCanvasIsolatesChainMembersAndPinsGeo(t *testing.T) {
+	ctx := context.Background()
+	catalog := &fakeNodeProvider{nodes: map[string]subscription.Node{}}
+	m, _ := newTestManagerWithNodes(t, catalog)
+	for i, id := range []string{"a", "b", "c", "d"} {
+		node := testNode(id, id, "http", "203.0.113.1", 8000+i)
+		catalog.nodes[id] = node
+		insertNodeRecord(t, m, node)
+	}
+	dir := filepath.Join(m.dataDir, "geoip")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "JP.txt")
+	if err := os.WriteFile(file, []byte("203.0.113.81/32\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	item, err := m.Create(ctx, CreateRequest{Name: "Office"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := routing.Policy{Name: "Office", DefaultNodeID: routing.Reject,
+		Rules:  []routing.Rule{{ID: "media", Direction: "domain", Value: "media.example.invalid", NodeID: "chain:m"}, {ID: "jp", Direction: "geoip", Value: "JP", NodeID: "group:out"}},
+		Groups: []routing.Group{{ID: "group:in", Name: "Entry", Mode: "load-balance", Members: []string{"a", "b"}}, {ID: "group:out", Name: "Exit", Mode: "select", Members: []string{"c", "d"}, Selected: "d"}},
+		Chains: []routing.Chain{{ID: "chain:m", Name: "Media", Hops: []string{"group:in", "group:out"}}}}
+	req := DraftRequest{Version: 1, Draft: policy, Layout: routing.Layout{Nodes: []string{}, Positions: map[string]routing.Point{}}}
+	doc, err := m.EditPolicy(ctx, item.ID, req, false)
+	if err != nil || !routing.Valid(doc.Issues) {
+		t.Fatalf("save %v %v", err, doc.Issues)
+	}
+	doc, err = m.ApplyPolicy(ctx, item.ID, doc.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err = m.db.QueryRow("SELECT count(*) FROM policy_nodes WHERE interface_id=?", item.ID).Scan(&count); err != nil || count != 4 {
+		t.Fatalf("member guards %d %v", count, err)
+	}
+	if err = os.WriteFile(file, []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.ApplyPolicy(ctx, item.ID, doc.Version); !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("bad update accepted: %v", err)
+	}
+	doc, err = m.Policy(ctx, item.ID)
+	if err != nil || doc.Revision != 1 || routing.Valid(doc.Issues) {
+		t.Fatalf("lost applied snapshot: %v", err)
+	}
+	raw, err := m.sharedConfig(ctx, listeners{item.ID: listenerFor(item, doc)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Proxies []map[string]any `yaml:"proxies"`
+		Groups  []map[string]any `yaml:"proxy-groups"`
+	}
+	if err = yaml.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range cfg.Groups {
+		if g["dialer-proxy"] != nil || g["type"] == "relay" {
+			t.Fatal("group dialer")
+		}
+	}
+	private := 0
+	for _, n := range cfg.Proxies {
+		if strings.HasPrefix(n["name"].(string), "tf-hop-") {
+			private++
+			if !strings.HasPrefix(n["dialer-proxy"].(string), "tf-group-") {
+				t.Fatal("missing group upstream")
+			}
+		} else if n["dialer-proxy"] != nil {
+			t.Fatal("changed shared node")
+		}
+	}
+	if private != 2 || len(cfg.Groups) != 3 || !bytes.Contains(raw, []byte("203.0.113.81/32")) || !bytes.Contains(raw, []byte("MATCH,REJECT")) {
+		t.Fatal("invalid path or snapshot")
+	}
+	for _, node := range catalog.nodes {
+		if node.Config["dialer-proxy"] != nil {
+			t.Fatal("mutated node catalog")
+		}
+	}
+	data, _ := json.Marshal(doc)
+	if bytes.Contains(data, []byte("password")) || bytes.Contains(data, []byte("203.0.113.81/32")) {
+		t.Fatal("private fields leaked")
+	}
+}
+
+func TestChangedRulePreflightsAlreadyReferencedFailure(t *testing.T) {
+	catalog := &fakeNodeProvider{nodes: map[string]subscription.Node{"bad": testNode("bad", "Offline", "http", "203.0.113.99", 8000)}}
+	m, _ := newTestManagerWithNodes(t, catalog)
+	m.delay = &fakeDelayBackend{err: ErrProbeUnavailable}
+	old := routing.Policy{DefaultNodeID: "bad", Rules: []routing.Rule{{ID: "a", NodeID: "old"}}}
+	m.shared = sharedEngine{handle: newFakeHandle(), version: "v1.19.35", listeners: listeners{"office": {ID: "office", Policy: old}}}
+	candidate := routing.Policy{DefaultNodeID: "bad", Rules: []routing.Rule{{ID: "a", NodeID: "bad"}}}
+	err := m.transitionLocked(context.Background(), Interface{ID: "office"}, PolicyDocument{Applied: &candidate}, true, func() error { t.Fatal("committed failed exit"); return nil })
+	if !errors.Is(err, ErrExitUnavailable) || m.shared.listeners["office"].Policy.Rules[0].NodeID != "old" {
+		t.Fatalf("unexpected outcome: %v", err)
 	}
 }

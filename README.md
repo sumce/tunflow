@@ -12,12 +12,13 @@
 <p align="center">
   <a href="docs/getting-started.md">试用指南</a> ·
   <a href="docs/canvas.md">画布编排</a> ·
+  <a href="docs/canvas-interactions.md">画布交互设计</a> ·
   <a href="docs/roadmap.md">路线图</a> ·
   <a href="docs/README.md">全部文档</a> ·
   <a href="LICENSE">MIT</a>
 </p>
 
-> **0.1.0-alpha.2 开发版 · r6**　`/topology` 已支持真实接口、节点和策略应用。两个原生接口的并行转发、改接与失败恢复已在 [OpenWrt QEMU](docs/spikes/005-canvas.md) 验证。
+> **0.1.0-alpha.2 开发版 · r7**　`/topology` 已支持真实接口、节点和策略应用。在 OpenWrt QEMU 上验证了[多接口转发](docs/spikes/005-canvas.md)和[多入口共用出口、策略回滚与入口分流](docs/spikes/006-canvas-paths.md)。
 
 ## 设计目标 · 一个 LAN，多个出口
 
@@ -43,12 +44,13 @@ flowchart TD
 
 | 能力 | 当前开发分支 |
 | --- | --- |
-| 虚拟接口 | 多个具名 TUN，共享 Mihomo，每个接口独立配置有序来源或目的 IPv4/CIDR 规则和唯一默认出口 |
+| 虚拟接口 | 多个具名 TUN，共享 Mihomo，按序匹配来源或目的 IPv4/CIDR、域名和目的 GeoIP，每个接口有一个默认目标 |
 | 画布 | 拖放、连线、改接、属性编辑、优先级、草稿、校验、应用与失败恢复 |
 | 流量范围 | 原生接口只处理 OpenWrt 送入的流量。旧单来源 IPv4 TCP 与手动 SOCKS5 保持原范围 |
 | 订阅与节点 | 多个 HTTPS 订阅或本地 YAML，仅读取顶层 `proxies`。支持手动刷新、失败保留旧节点、跨订阅去重、来源筛选和 Mihomo 延迟检测 |
 | 内核与诊断 | 下载并校验 Mihomo，准备运行时，分层检查进程、TUN、转发规则和出口连通性 |
-| 尚未实现 | 代理组、链式代理、接口级独立 DNS 和自动配置 LAN 引流 |
+| 出口 | 节点、手选或自动调度组、多跳代理链、直连、阻断。沿用原路需要[在 OpenWrt 入口排除](docs/canvas.md#沿用-openwrt-原路) |
+| 依赖 | 目的 GeoIP 需要管理员提供地区网段文件。共享引擎共用 DNS，LAN 引流由 OpenWrt 管理 |
 
 首次启动会注册一个 `proto none` 的 netifd 逻辑接口。名称与设备映射固定，停止保留映射，删除接口时清理自有配置。请先处理未提交的网络配置，避免 UCI 冲突。参见 [ADR-0005](docs/adr/0005-canvas-and-openwrt.md)。
 

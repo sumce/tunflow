@@ -205,3 +205,11 @@ func (linuxBackend) removeNative(ctx context.Context, l nativeListener) error {
 	}
 	return writeNativeSection(ctx, l, true)
 }
+
+func routeDevice(ctx context.Context, s RouteSample) (string, error) {
+	text, err := runCommand(ctx, "ip", "-4", "route", "get", s.Destination, "from", s.Source, "iif", s.Ingress, "ipproto", "tcp")
+	if err != nil {
+		return "", err
+	}
+	return routeOutput(text)
+}

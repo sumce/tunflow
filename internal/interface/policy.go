@@ -16,16 +16,19 @@ var ErrStalePolicy = errors.New("interface: draft changed")
 var ErrInvalidPolicy = errors.New("interface: policy validation failed")
 
 type PolicyDocument struct {
-	Version         int64           `json:"version"`  // optimistic concurrency, including draft edits
-	Revision        int64           `json:"revision"` // committed policy only
-	RunningRevision int64           `json:"runningRevision"`
-	Enabled         bool            `json:"enabled"`
-	LogicalName     string          `json:"logicalName"`
-	Slot            int             `json:"-"`
-	Draft           routing.Policy  `json:"draft"`
-	Applied         *routing.Policy `json:"applied"`
-	Layout          routing.Layout  `json:"layout"`
-	Issues          []routing.Issue `json:"issues"`
+	Published       []PublishedGroup `json:"published,omitempty"`
+	Status          []GroupStatus    `json:"groupStatus,omitempty"`
+	Version         int64            `json:"version"`  // optimistic concurrency, including draft edits
+	Revision        int64            `json:"revision"` // committed policy only
+	RunningRevision int64            `json:"runningRevision"`
+	Enabled         bool             `json:"enabled"`
+	LogicalName     string           `json:"logicalName"`
+	Geo             geoSnapshot      `json:"-"`
+	Slot            int              `json:"-"`
+	Draft           routing.Policy   `json:"draft"`
+	Applied         *routing.Policy  `json:"applied"`
+	Layout          routing.Layout   `json:"layout"`
+	Issues          []routing.Issue  `json:"issues"`
 }
 
 type DraftRequest struct {
@@ -94,15 +97,15 @@ func (m *Manager) createNative(ctx context.Context, req CreateRequest) (Interfac
 
 func (m *Manager) policyLocked(ctx context.Context, id string) (PolicyDocument, error) {
 	var p PolicyDocument
-	var applied, draft, layout, state string
-	err := m.db.QueryRowContext(ctx, `SELECT slot,logical_name,version,revision,enabled,draft,applied,layout,i.state FROM interface_policies p JOIN interfaces i ON i.id=p.interface_id WHERE p.interface_id=?`, id).Scan(&p.Slot, &p.LogicalName, &p.Version, &p.Revision, &p.Enabled, &draft, &applied, &layout, &state)
+	var applied, draft, layout, state, geo string
+	err := m.db.QueryRowContext(ctx, `SELECT slot,logical_name,version,revision,enabled,draft,applied,layout,i.state,p.geo_snapshot FROM interface_policies p JOIN interfaces i ON i.id=p.interface_id WHERE p.interface_id=?`, id).Scan(&p.Slot, &p.LogicalName, &p.Version, &p.Revision, &p.Enabled, &draft, &applied, &layout, &state, &geo)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrNotFound
 	}
 	if err != nil {
 		return p, err
 	}
-	if json.Unmarshal([]byte(applied), &p.Applied) != nil || json.Unmarshal([]byte(draft), &p.Draft) != nil || json.Unmarshal([]byte(layout), &p.Layout) != nil {
+	if json.Unmarshal([]byte(geo), &p.Geo) != nil || json.Unmarshal([]byte(applied), &p.Applied) != nil || json.Unmarshal([]byte(draft), &p.Draft) != nil || json.Unmarshal([]byte(layout), &p.Layout) != nil {
 		return p, ErrBackend
 	}
 	if state == StateRunning && m.shared.active(id) {
@@ -111,24 +114,38 @@ func (m *Manager) policyLocked(ctx context.Context, id string) (PolicyDocument, 
 	return p, nil
 }
 
-func (m *Manager) validateLocked(ctx context.Context, id string, draft routing.Policy) (routing.Policy, []routing.Issue, error) {
+func (m *Manager) validateLocked(ctx context.Context, id string, draft routing.Policy) (routing.Policy, []routing.Issue, geoSnapshot, error) {
 	available := make(map[string]bool)
+	types := map[string]string{}
 	for _, nodeID := range draft.References() {
-		var kind string
-		if err := m.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT type FROM nodes WHERE id=?),'')`, nodeID).Scan(&kind); err != nil {
-			return draft, nil, err
+		var kind, network string
+		err := m.db.QueryRowContext(ctx, `SELECT type, COALESCE(json_extract(config_json,'$.network'),'') FROM nodes WHERE id=?`, nodeID).Scan(&kind, &network)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return draft, nil, nil, err
 		}
 		available[nodeID] = policyProxy(kind)
+		types[nodeID] = kind
+		switch strings.ToLower(network) {
+		case "quic", "kcp", "udp":
+			types[nodeID] = "udp"
+		}
 	}
 	normalized, issues := routing.Normalize(draft, available)
 	var duplicate bool
 	if err := m.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM interfaces WHERE id<>? AND name=?)`, id, normalized.Name).Scan(&duplicate); err != nil {
-		return draft, nil, err
+		return draft, nil, nil, err
 	}
 	if duplicate {
 		issues = append(issues, routing.Issue{Object: "interface", Code: "duplicate_name"})
 	}
-	return normalized, issues, nil
+	issues = append(issues, normalized.CheckTransports(types)...)
+	var geo geoSnapshot
+	if routing.Valid(issues) {
+		data, problems := m.geoData(ctx, normalized)
+		geo = data
+		issues = append(issues, problems...)
+	}
+	return normalized, issues, geo, nil
 }
 
 func (m *Manager) Policy(ctx context.Context, id string) (PolicyDocument, error) {
@@ -138,7 +155,13 @@ func (m *Manager) Policy(ctx context.Context, id string) (PolicyDocument, error)
 	if err != nil {
 		return p, err
 	}
-	_, p.Issues, err = m.validateLocked(ctx, id, p.Draft)
+	_, p.Issues, _, err = m.validateLocked(ctx, id, p.Draft)
+	if err == nil {
+		p.Published, err = m.publishedGroups(ctx, id)
+	}
+	if err == nil && p.RunningRevision != 0 && p.Applied != nil {
+		p.Status = m.groupStatus(ctx, id, *p.Applied)
+	}
 	return p, err
 }
 
@@ -149,7 +172,7 @@ func replaceReferences(ctx context.Context, tx *sql.Tx, id string, p PolicyDocum
 	if _, err := tx.ExecContext(ctx, `DELETE FROM policy_nodes WHERE interface_id=?`, id); err != nil {
 		return err
 	}
-	ids := slices.Clone(p.Layout.Nodes)
+	ids := append(slices.Clone(p.Layout.Nodes), p.Draft.References()...)
 	if p.Applied != nil {
 		ids = append(ids, p.Applied.References()...)
 	}
@@ -192,7 +215,14 @@ func (m *Manager) persistPolicy(ctx context.Context, id string, p PolicyDocument
 		return ErrStalePolicy
 	}
 	if commit {
-		if _, err = tx.ExecContext(ctx, `UPDATE interfaces SET name=?,node_id=?,updated_at=? WHERE id=?`, p.Applied.Name, p.Applied.DefaultNodeID, m.now().UTC().Format(timestampLayout), id); err != nil {
+		geo, err := json.Marshal(p.Geo)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE interface_policies SET geo_snapshot=? WHERE interface_id=?`, string(geo), id); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE interfaces SET name=?,node_id=?,updated_at=? WHERE id=?`, p.Applied.Name, routing.NodeID(p.Applied.DefaultNodeID), m.now().UTC().Format(timestampLayout), id); err != nil {
 			return err
 		}
 	}
@@ -216,7 +246,7 @@ func (m *Manager) EditPolicy(ctx context.Context, id string, req DraftRequest, v
 		return p, invalid("invalid canvas objects or references")
 	}
 	p.Draft, p.Layout = req.Draft, req.Layout
-	_, p.Issues, err = m.validateLocked(ctx, id, p.Draft)
+	_, p.Issues, _, err = m.validateLocked(ctx, id, p.Draft)
 	if err != nil || validateOnly {
 		return p, err
 	}
@@ -240,7 +270,7 @@ func (m *Manager) ApplyPolicy(ctx context.Context, id string, version int64) (Po
 	if p.Version != version {
 		return p, ErrStalePolicy
 	}
-	normalized, issues, err := m.validateLocked(ctx, id, p.Draft)
+	normalized, issues, geo, err := m.validateLocked(ctx, id, p.Draft)
 	if err != nil {
 		return p, err
 	}
@@ -259,12 +289,14 @@ func (m *Manager) ApplyPolicy(ctx context.Context, id string, version int64) (Po
 	defer cancel()
 	old := p.Applied
 	p.Draft, p.Applied = normalized, &normalized
-	changed := !reflect.DeepEqual(old, p.Applied)
+	geoChanged := !reflect.DeepEqual(p.Geo, geo)
+	p.Geo = geo
+	changed := geoChanged || !reflect.DeepEqual(old, p.Applied)
 	if changed {
 		p.Revision++
 	}
 	commit := func() error { return m.persistPolicy(op, id, p, true) }
-	routesChanged := changed && (old == nil || !slices.Equal(old.Compile(), normalized.Compile()))
+	routesChanged := changed && (old == nil || geoChanged || !normalized.SameRoutes(*old))
 	if routesChanged && !p.Enabled {
 		if err = m.checkStopped(op, listenerFor(item, p)); err != nil {
 			return p, err

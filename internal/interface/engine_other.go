@@ -51,3 +51,5 @@ func (unsupportedBackend) StopEngine(context.Context, EngineHandle) error { retu
 func (unsupportedBackend) RemovePolicy(context.Context, EngineSpec) error { return nil }
 
 func (unsupportedBackend) RemoveDevice(context.Context, EngineSpec) error { return nil }
+
+func routeDevice(context.Context, RouteSample) (string, error) { return "", unsupported() }

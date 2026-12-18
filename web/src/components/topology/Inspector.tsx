@@ -1,3 +1,4 @@
+import { pathNames } from './paths'
 import {
   ArrowDown,
   ArrowUp,
@@ -17,9 +18,15 @@ import { useI18n } from '../../i18n/useI18n'
 import type { VirtualInterface } from '../../lib/interfaces'
 import type { ProxyNode } from '../../lib/nodes'
 import type { Policy, PolicyDocument, Rule } from '../../lib/policy'
+import { Condition } from './Condition'
+import { GroupFields, ChainFields, Ingress } from './PathInspector'
+import { type Pick } from './TargetPicker'
+import { targets, condition, dependencies } from '../../lib/policy'
 import { transferType } from './PolicyFlow'
 
 type Props = {
+  pick: Pick
+  refresh: () => void
   selected: string
   item: VirtualInterface
   doc: PolicyDocument
@@ -34,6 +41,8 @@ type Props = {
 }
 
 export function Inspector({
+  pick,
+  refresh,
   selected,
   item,
   doc,
@@ -56,17 +65,27 @@ export function Inspector({
   const choices = library.filter((n) =>
     (n.name + ' ' + n.type).toLowerCase().includes(query.toLowerCase()),
   )
-  const title = picker
-    ? t('canvas.library')
-    : rule
-      ? t('canvas.rule')
-      : node
-        ? t('canvas.node')
-        : selected === 'default'
-          ? t('canvas.default')
-          : t('canvas.details')
+  const group = draft.groups?.find((g) => g.id === selected)
+  const chain = draft.chains?.find((c) => c.id === selected)
+  const action = selected.startsWith('action:')
+  const name = pathNames(draft, library, t)
+  const title = group
+    ? t('canvas.group')
+    : chain
+      ? t('canvas.chain')
+      : action
+        ? name(selected)
+        : picker
+          ? t('canvas.library')
+          : rule
+            ? t('canvas.rule')
+            : node
+              ? t('canvas.node')
+              : selected === 'default'
+                ? t('canvas.default')
+                : t('canvas.details')
   const target = rule ? rule.nodeId : draft.defaultNodeId
-  const refs = draft.rules.filter((r) => r.nodeId === selected)
+  const refs = draft.rules.filter((r) => dependencies(draft, r.nodeId).includes(selected))
   const problem = issue(rule ? rule.id : 'interface')
   const patch = (props: Partial<Rule>) =>
     change({ ...draft, rules: draft.rules.map((r) => (r.id === selected ? { ...r, ...props } : r)) })
@@ -130,6 +149,74 @@ export function Inspector({
           </div>
           <div className="flex gap-4">{sourceLinks}</div>
         </>
+      ) : group || chain || action ? (
+        <>
+          {issue(selected) && (
+            <p className="text-warning" role="alert">
+              {issue(selected)}
+            </p>
+          )}
+          {group && (
+            <GroupFields
+              {...{ doc, group, library, refresh }}
+              patch={(next) =>
+                change({
+                  ...draft,
+                  groups: draft.groups?.map((g) => (g.id === selected ? { ...g, ...next } : g)),
+                })
+              }
+            />
+          )}
+          {chain && (
+            <ChainFields
+              {...{ doc, chain, library, pick, inspect }}
+              patch={(next) =>
+                change({
+                  ...draft,
+                  chains: draft.chains?.map((c) => (c.id === selected ? { ...c, ...next } : c)),
+                })
+              }
+            />
+          )}
+          {action && (
+            <p>
+              {t(
+                selected === 'action:direct'
+                  ? 'canvas.directHint'
+                  : selected === 'action:reject'
+                    ? 'canvas.rejectHint'
+                    : 'canvas.originalHint',
+              )}
+            </p>
+          )}
+          {selected === 'action:original' && <Ingress doc={doc} id={item.id} />}
+          <section>
+            <h3>{t('canvas.references')}</h3>
+            {refs.map((r) => (
+              <button className="tf-tool" key={r.id} onClick={() => inspect(r.id)}>
+                {condition(r)}
+              </button>
+            ))}
+            {dependencies(draft, draft.defaultNodeId).includes(selected) && (
+              <button className="tf-tool" onClick={() => inspect('default')}>
+                {t('canvas.default')}
+              </button>
+            )}
+            {draft.chains
+              ?.filter((c) => c.hops.includes(selected))
+              .map((c) => (
+                <button className="tf-tool" onClick={() => inspect(c.id)} key={c.id}>
+                  {c.name}
+                </button>
+              ))}
+          </section>
+          {!action && (
+            <button className="tf-tool destructive" onClick={remove}>
+              <Trash2 size={16} />
+              {t('canvas.remove')}
+            </button>
+          )}
+        </>
       ) : node ? (
         <>
           <h3>
@@ -149,15 +236,17 @@ export function Inspector({
             <h3>{t('canvas.references')}</h3>
             {refs.map((r) => (
               <button className="tf-tool" key={r.id} onClick={() => inspect(r.id)}>
-                {r.cidr || t('canvas.newRule')}
+                {condition(r) || t('canvas.newRule')}
               </button>
             ))}
-            {draft.defaultNodeId === selected && (
+            {dependencies(draft, draft.defaultNodeId).includes(selected) && (
               <button className="tf-tool" onClick={() => inspect('default')}>
                 {t('canvas.default')}
               </button>
             )}
-            {!refs.length && draft.defaultNodeId !== selected && <p>{t('canvas.unreferenced')}</p>}
+            {!refs.length && !dependencies(draft, draft.defaultNodeId).includes(selected) && (
+              <p>{t('canvas.unreferenced')}</p>
+            )}
           </section>
           <button className="tf-tool destructive" onClick={remove}>
             <Trash2 size={16} />
@@ -167,27 +256,7 @@ export function Inspector({
       ) : (
         <>
           {rule ? (
-            <>
-              <label>
-                {t('canvas.match')}
-                <select
-                  value={rule.direction}
-                  onChange={(e) => patch({ direction: e.target.value as Rule['direction'] })}
-                >
-                  <option value="source">{t('canvas.source')}</option>
-                  <option value="destination">{t('canvas.destination')}</option>
-                </select>
-              </label>
-              <label>
-                {t('canvas.address')}
-                <input
-                  spellCheck={false}
-                  maxLength={64}
-                  value={rule.cidr}
-                  onChange={(e) => patch({ cidr: e.target.value })}
-                />
-              </label>
-            </>
+            <Condition rule={rule} patch={patch} />
           ) : (
             selected === 'interface' && (
               <label>
@@ -200,17 +269,24 @@ export function Inspector({
               </label>
             )
           )}
-          <label>
-            {t(rule ? 'canvas.target' : 'canvas.default')}
-            <select value={target} onChange={(e) => connect(selected, e.target.value)}>
-              <option value="">{t('canvas.choose')}</option>
-              {library.map((n) => (
-                <option key={n.id} value={n.id}>
-                  {n.name} · {n.type.toUpperCase()}
-                </option>
-              ))}
-            </select>
-          </label>
+          <section>
+            <h3>{t(rule ? 'canvas.target' : 'canvas.default')}</h3>
+            <button
+              className="tf-tool outlined"
+              onClick={(e) => pick(selected, e.currentTarget.getBoundingClientRect())}
+            >
+              {name(target)}
+            </button>
+            {target && (
+              <button className="tf-member-link" onClick={() => inspect(target)}>
+                {t('canvas.inspect')} ↗
+              </button>
+            )}
+          </section>
+          {(target === 'action:original' ||
+            (selected === 'interface' && targets(draft).includes('action:original'))) && (
+            <Ingress doc={doc} id={item.id} />
+          )}
           {!library.length && <div className="flex gap-4">{sourceLinks}</div>}
           {problem && (
             <p className="text-warning" role="alert">

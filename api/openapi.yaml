@@ -689,6 +689,46 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/interfaces/{id}/policy/trace:
+    parameters:
+      - $ref: "#/components/parameters/InterfaceId"
+    post:
+      tags: [Interfaces]
+      operationId: traceInterfaceRoute
+      summary: Check a single IPv4 TCP ingress route against the running revision
+      description: Read-only FIB lookup. No firewall marks, traffic generation or route changes. A bypass match means the device is outside the running native listeners.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [source, destination, ingress]
+              properties:
+                source: { type: string, format: ipv4 }
+                destination: { type: string, format: ipv4 }
+                ingress: { type: string, pattern: '^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$' }
+      responses:
+        "200":
+          description: Device selected by the external routing table
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [device, expected, match, revision]
+                properties:
+                  device: { type: string }
+                  expected: { enum: [tun, original] }
+                  match: { type: boolean }
+                  revision: { type: integer, minimum: 1 }
+        "409":
+          description: No running policy or route lookup unavailable
+        default:
+          description: Invalid sample, untrusted request, missing interface or controller error
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /api/v1/interfaces/{id}/policy/validate:
     parameters:
       - $ref: "#/components/parameters/InterfaceId"
@@ -1808,25 +1848,67 @@ components:
         name: { type: string, minLength: 1, maxLength: 48 }
         exitMode: { const: policy }
         nodeId: { type: string }
+    TargetId:
+      type: string
+      description: Bare library node ID, prefixed group or chain ID, or explicit action. Empty is draft-only. Original requires external ordered OpenWrt ingress exclusion and rejects unexpected arrivals inside TUN.
+      pattern: '^(([a-zA-Z0-9_-]{1,64})|((group|chain):[a-zA-Z0-9_-]{1,64})|action:(direct|reject|original))?$'
+    ProxyGroup:
+      type: object
+      additionalProperties: false
+      required: [id, name, mode, members]
+      properties:
+        id: { type: string, pattern: '^group:[a-zA-Z0-9_-]{1,64}$' }
+        name: { type: string }
+        mode: { enum: [select, url-test, fallback, load-balance] }
+        members:
+          type: array
+          maxItems: 256
+          description: Unique node IDs in priority order. At least one required on apply.
+          items: { type: string, pattern: '^[a-zA-Z0-9_-]{1,64}$' }
+        selected: { type: string, description: Required member ID for manual selection only }
+    ProxyChain:
+      type: object
+      additionalProperties: false
+      required: [id, name, hops]
+      properties:
+        id: { type: string, pattern: '^chain:[a-zA-Z0-9_-]{1,64}$' }
+        name: { type: string }
+        hops:
+          description: Client-facing entry through final exit. Application requires at least two node or group IDs without overlapping members.
+          type: array
+          maxItems: 8
+          items: { $ref: "#/components/schemas/TargetId" }
     PolicyRule:
       type: object
       additionalProperties: false
       required: [id, direction, cidr, nodeId]
       properties:
         id: { type: string, pattern: '^[a-zA-Z0-9_-]{1,64}$' }
-        direction: { enum: [source, destination] }
+        direction: { enum: [source, destination, domain, suffix, keyword, geoip] }
+        value:
+          type: string
+          maxLength: 253
+          description: Exact ASCII hostname, suffix, keyword or destination ISO 3166-1 alpha-2 code. GeoIP uses a local list of destination IPv4 prefixes per region.
         cidr:
           type: string
           maxLength: 64
-          description: IPv4 address or prefix. Hosts become /32 on apply.
-        nodeId: { type: string, description: Empty only for an incomplete draft }
+          description: IPv4 address or prefix. Hosts become /32 on apply. Empty for non-address matches.
+        nodeId: { $ref: "#/components/schemas/TargetId" }
     InterfacePolicy:
       type: object
       additionalProperties: false
       required: [name, defaultNodeId, rules]
       properties:
         name: { type: string }
-        defaultNodeId: { type: string, description: Required nonempty on apply }
+        defaultNodeId: { $ref: "#/components/schemas/TargetId" }
+        groups:
+          type: array
+          maxItems: 128
+          items: { $ref: "#/components/schemas/ProxyGroup" }
+        chains:
+          type: array
+          maxItems: 64
+          items: { $ref: "#/components/schemas/ProxyChain" }
         rules:
           type: array
           maxItems: 512
@@ -1842,11 +1924,11 @@ components:
           type: array
           maxItems: 512
           uniqueItems: true
-          description: Library IDs including all targets and unused pinned nodes
+          description: Pinned library IDs. Referenced members and targets are protected independently.
           items: { type: string }
         positions:
           type: object
-          description: Keyed by interface, default, rule ID or catalog node ID
+          description: Keyed by interface, default, rule ID or stable target ID
           additionalProperties:
             type: object
             required: [x, y]
@@ -1896,6 +1978,30 @@ components:
             - $ref: "#/components/schemas/InterfacePolicy"
         layout:
           $ref: "#/components/schemas/CanvasLayout"
+        published:
+          type: array
+          description: Committed groups available to reuse as pinned definitions on GET
+          items:
+            type: object
+            required: [interfaceId, interfaceName, revision, group]
+            properties:
+              interfaceId: { type: string }
+              interfaceName: { type: string }
+              revision: { type: integer }
+              group: { $ref: "#/components/schemas/ProxyGroup" }
+        groupStatus:
+          type: array
+          description: Sanitized live observations on GET. Missing health or current member means unknown. Load balancing has no single current member.
+          items:
+            type: object
+            required: [id, availability]
+            properties:
+              id: { type: string }
+              chainId: { type: string }
+              current: { type: string }
+              availability:
+                type: object
+                additionalProperties: { type: boolean }
         issues:
           type: array
           items:
@@ -1905,7 +2011,8 @@ components:
             properties:
               object: { type: string }
               code:
-                enum: [missing_target, missing_node, invalid_name, duplicate_name, invalid_cidr, shadowed]
+                enum: [missing_target, missing_node, invalid_name, duplicate_name, invalid_cidr, shadowed, invalid_country, invalid_domain, missing_geoip, ingress_conflict, empty_group, duplicate_member, missing_selection, invalid_mode, short_chain, invalid_hop, incompatible_hop, cycle]
+              hop: { type: integer, minimum: 1 }
               shadowedBy: { type: string, description: Earlier rule ID for a nonblocking warning }
     InterfaceRequest:
       type: object

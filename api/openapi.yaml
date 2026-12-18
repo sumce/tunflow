@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: TunFlow API
-  version: 0.1.0-alpha.2-r13
+  version: 0.0.1
   summary: TunFlow Controller API
   description: |
     Packaged OpenWrt builds require Basic authentication over an SSH
@@ -16,7 +16,7 @@ info:
     `/api/v1/core/downloads` and `/api/v1/core/artifacts`, runtime preparation
     under `/api/v1/core/runtime`, the M1 MVP interface lifecycle, guarded
     running switches, restart and diagnostics under `/api/v1/interfaces`, and
-    the alpha.2 subscription/node catalog under `/api/v1/subscriptions` and
+    the subscription/node catalog under `/api/v1/subscriptions` and
     `/api/v1/nodes`.
   license:
     name: MIT
@@ -1765,7 +1765,8 @@ components:
           type: string
           description: Controller version
           examples:
-            - 0.1.0-dev
+            - 0.0.1
+            - 0.0.1-dev
         time:
           type: string
           format: date-time
@@ -1788,15 +1789,16 @@ components:
         version:
           type: string
           examples:
-            - 0.1.0-dev
+            - 0.0.1
+            - 0.0.1-dev
         packageRevision:
           type: string
           description: OpenWrt package revision injected by the build
-          examples: [r13]
+          examples: [r1]
         webUIVersion:
           type: string
           description: Version of the embedded or on-disk WebUI
-          examples: [0.1.0-alpha.2-r13]
+          examples: [0.0.1]
         commit:
           type: string
           description: Git commit injected by the build

@@ -1098,6 +1098,5 @@ export const enUS: Record<MessageKey, string> = {
   'notFound.description': 'No page matches this path; it may not exist yet or the address may be wrong.',
   'notFound.action': 'Back to overview',
 
-  'footer.baseline': 'TunFlow 0.1.0-alpha.2-r13',
   'footer.note': 'The UI shows real Controller data only; schematics are always labeled.',
 }

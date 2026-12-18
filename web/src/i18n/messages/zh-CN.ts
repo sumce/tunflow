@@ -1078,7 +1078,6 @@ export const zhCN = {
   'notFound.description': '找不到该路径对应的页面，它可能尚未实现或地址有误。',
   'notFound.action': '返回概览',
 
-  'footer.baseline': 'TunFlow 0.1.0-alpha.2-r13',
   'footer.note': '界面仅展示真实 Controller 数据；示意内容均已明确标注。',
 } as const
 

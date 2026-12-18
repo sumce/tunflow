@@ -63,9 +63,9 @@ test('fetchDashboard rejects fabricated or incomplete data and maps HTTP errors'
   await assert.rejects(() => fetchDashboard('1h', 'all'), (error) => error instanceof DashboardRequestError && error.kind === 'http' && error.status === 400)
 })
 
-test('fetchSystemInfo and validator accept complete r13 build metadata', async (t) => {
+test('fetchSystemInfo and validator accept release version and separate package revision', async (t) => {
   const info = {
-    name: 'tunflow', version: '0.1.0-alpha.2-r13', packageRevision: 'r13', webUIVersion: '0.1.0-alpha.2-r13',
+    name: 'tunflow', version: '0.0.1', packageRevision: 'r1', webUIVersion: '0.0.1',
     commit: 'abc123', buildTime: '2026-12-18T15:00:00Z', goVersion: 'go1.27.5', os: 'linux', arch: 'amd64',
     webUIEmbedded: true, webUISource: 'embedded',
   }
@@ -76,8 +76,9 @@ test('fetchSystemInfo and validator accept complete r13 build metadata', async (
     return Response.json(info)
   })
   const got = await fetchSystemInfo()
-  assert.equal(got.packageRevision, 'r13')
-  assert.equal(got.version, '0.1.0-alpha.2-r13')
+  assert.equal(got.packageRevision, 'r1')
+  assert.equal(got.version, '0.0.1')
+  assert.equal(got.webUIVersion, '0.0.1')
 })
 
 test('dashboard request timeout is distinguishable and does not throw generic errors', async (t) => {

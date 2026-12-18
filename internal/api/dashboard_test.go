@@ -54,9 +54,9 @@ func (s *qualitySpeed) TestNodeSpeed(ctx context.Context, _ subscription.Node, o
 }
 
 func TestSystemInfoIncludesBuildMetadata(t *testing.T) {
-	h := New(Config{Version: "0.1.0-alpha.2-r13", WebUIVersion: "0.1.0-alpha.2-r13", Revision: "r13", Commit: "abc123def456", BuildTime: "2026-12-18T15:00:00Z"})
+	h := New(Config{Version: "0.0.1", WebUIVersion: "0.0.1", Revision: "r1", Commit: "abc123def456", BuildTime: "2026-12-18T15:00:00Z"})
 	got := decodeBody[SystemInfoResponse](t, doRequest(t, h, http.MethodGet, "/api/v1/system/info"))
-	if got.Version != "0.1.0-alpha.2-r13" || got.PackageRevision != "r13" || got.WebUIVersion != "0.1.0-alpha.2-r13" || got.Commit != "abc123def456" || got.BuildTime != "2026-12-18T15:00:00Z" {
+	if got.Version != "0.0.1" || got.PackageRevision != "r1" || got.WebUIVersion != "0.0.1" || got.Commit != "abc123def456" || got.BuildTime != "2026-12-18T15:00:00Z" {
 		t.Fatalf("system info metadata = %+v", got)
 	}
 }
@@ -79,7 +79,7 @@ func TestDashboardReturnsRealMonitorDataAndRejectsInvalidRange(t *testing.T) {
 	source.snapshot[item.ID].Connections = &iface.Activity{Open: 4, TCP: 2, UDP: 2, Rules: map[string]int{}}
 	mon.Collect(ctx, now)
 	stub := &stubInterfaces{item: item, runtime: iface.RuntimeStatus{Ready: true, Version: "v1.19.35", Running: true, RunningInterfaces: 1}}
-	h := New(Config{Version: "0.1.0-alpha.2-r13", Interfaces: stub, Monitor: mon, Now: func() time.Time { return now }})
+	h := New(Config{Interfaces: stub, Monitor: mon, Now: func() time.Time { return now }})
 	rec := doRequest(t, h, http.MethodGet, "/api/v1/dashboard?range=1m&interface=all")
 	if rec.Code != 200 {
 		t.Fatalf("dashboard status=%d body=%s", rec.Code, rec.Body.String())

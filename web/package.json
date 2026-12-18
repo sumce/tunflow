@@ -1,7 +1,7 @@
 {
   "name": "tunflow-web",
   "private": true,
-  "version": "0.1.0-alpha.2-r13",
+  "version": "0.0.1",
   "description": "TunFlow WebUI — Web console for the TunFlow multi-interface proxy orchestration platform.",
   "type": "module",
   "scripts": {

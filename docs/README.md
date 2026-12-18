@@ -4,7 +4,7 @@
 
 - [运行管理与恢复](operations.md)说明登录、更新计划、诊断、升级和回退。[隔离验证记录](spikes/009-operations.md)列出已执行的测试。
 
-- [试用指南](getting-started.md)从下载 APK 开始，带你用一台非管理设备验证 alpha.2 的单来源代理、切换出口和恢复原路径。
+- [试用指南](getting-started.md)从下载 v0.0.1 APK 开始，带你用一台非管理设备验证单来源代理、切换出口和恢复原路径。
 - [安装包与服务管理](../openwrt/README.md)说明 OpenWrt 依赖、procd、UCI、升级和卸载保留的数据。
 
 ## 理解下一次交付

@@ -31,7 +31,7 @@ const (
 	Name = "tunflow"
 
 	// DefaultVersion is reported when the caller does not supply a version.
-	DefaultVersion = "0.1.0-dev"
+	DefaultVersion = "0.0.1-dev"
 
 	// apiPrefix is the URL namespace owned by this package. Requests below it
 	// must always be answered with JSON and must never reach the WebUI fallback.

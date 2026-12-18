@@ -18,7 +18,9 @@
   <a href="LICENSE">MIT</a>
 </p>
 
-> **0.1.0-alpha.2 开发版 · r13**　新增真实仪表盘、后台节点延迟/下载测速任务、完整构建版本信息和显式自动布局。`/topology` 继续支持真实接口、节点和策略应用；此前在 OpenWrt QEMU 上验证了[多接口转发](docs/spikes/005-canvas.md)和[多入口共用出口、策略回滚与入口分流](docs/spikes/006-canvas-paths.md)。
+> **[v0.0.1 首个公开体验版](https://github.com/sumce/tunflow/releases/tag/v0.0.1)**　支持多接口画布、代理组与多跳代理链、流量仪表盘和节点质量检测。接口卡片内可调整规则优先级，代理链卡片内可插入中继。此前在 OpenWrt QEMU 上验证了[多接口转发](docs/spikes/005-canvas.md)和[策略回滚与入口分流](docs/spikes/006-canvas-paths.md)。
+>
+> **已安装开发包的用户请注意**　公开版本从 `0.0.1` 开始编号。APK 将 `0.0.1-r1` 排在 `0.1.0_alpha2-r13` 之前。现有测试环境建议保留原包，切换前请阅读[备份与回退说明](docs/operations.md#安装包升级与回退)。
 
 > **试用前请阅读[入口离线保护](docs/operations.md#原生接口离线时阻断)。** 核心切换会重建 TUN。入口若缺少明确阻断，外部路由可能继续查找主表。已完成[双架构安装和升级回退测试](docs/spikes/009-operations.md#r11-安装包验收)。高频短连接仍观察到[快速重连超时](docs/spikes/009-operations.md#同一源端口快速重连)。
 
@@ -59,7 +61,7 @@ flowchart TD
 
 ## 在 OpenWrt 试用
 
-1. 使用 OpenWrt 25.12.6 x86_64 或 aarch64_generic 测试环境。前往 [OpenWrt APK 构建记录](https://github.com/sumce/tunflow/actions/workflows/openwrt-apk.yml)，选择对应代码版本的成功构建，按 `cat /etc/apk/arch` 的结果下载对应架构的 APK。按[安装指南](docs/getting-started.md)核对校验值并安装。
+1. 使用 OpenWrt 25.12.6 测试环境。运行 `cat /etc/apk/arch`，从 [v0.0.1 下载页](https://github.com/sumce/tunflow/releases/tag/v0.0.1) 选择 `x86_64` 或 `aarch64_generic` 的 APK 和 `SHA256SUMS`，按[安装指南](openwrt/README.md#安装)核对校验值并安装。
 2. OpenWrt 服务默认要求登录，在路由器的私密 SSH 终端读取 `/srv/tunflow/access.json`，使用 `admin` 管理或 `viewer` 只读。保持 Controller 监听 `127.0.0.1:8080`，在管理电脑上用 SSH 端口转发访问。将示例主机名替换为路由器的管理地址。
 
    ```sh

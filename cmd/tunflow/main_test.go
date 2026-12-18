@@ -182,8 +182,8 @@ func TestRunDefaultsFromEnvironmentAndShutsDownGracefully(t *testing.T) {
 	if health.Status != "ok" || health.Name != "tunflow" {
 		t.Errorf("health = %+v, want status ok and name tunflow", health)
 	}
-	if health.Version != "0.1.0-dev" {
-		t.Errorf("health version = %q, want default 0.1.0-dev", health.Version)
+	if health.Version != "0.0.1-dev" {
+		t.Errorf("health version = %q, want default 0.0.1-dev", health.Version)
 	}
 	if !strings.HasSuffix(health.Time, "Z") {
 		t.Errorf("health time = %q, want UTC RFC3339", health.Time)
@@ -232,8 +232,8 @@ func TestRunDefaultsFromEnvironmentAndShutsDownGracefully(t *testing.T) {
 	if start == nil {
 		t.Fatalf("startup log entry missing; logs: %s", stderr.String())
 	}
-	if start["version"] != "0.1.0-dev" {
-		t.Errorf("startup log version = %v, want 0.1.0-dev", start["version"])
+	if start["version"] != "0.0.1-dev" {
+		t.Errorf("startup log version = %v, want 0.0.1-dev", start["version"])
 	}
 	if start["listen"] != call.actual {
 		t.Errorf("startup log listen = %v, want %s", start["listen"], call.actual)

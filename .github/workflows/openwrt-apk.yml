@@ -1,7 +1,7 @@
 name: OpenWrt APK
 
-# Builds the real OpenWrt 25.12.6 x86_64 and ARM64 packages with the official SDK and
-# publishes it as a workflow artifact. It does not create a GitHub Release.
+# One-off MediaTek Filogic build from the exact v0.0.1 source tree.
+# This workflow only uploads an Actions artifact.
 on:
   workflow_dispatch:
   push:
@@ -26,6 +26,9 @@ on:
 permissions:
   contents: read
 
+env:
+  TUNFLOW_SOURCE_SHA: 'ad0d4c3f267a5f42ab3fdbf1cbbc45b0dcde51f6'
+
 concurrency:
   group: openwrt-apk-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -37,13 +40,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - arch: x86_64
-            sdk: x86/64/openwrt-sdk-25.12.6-x86-64
-            sha256: 1864152619092e781fa36a401960c8e9ae42d6a364c44ee5f0b197ca5f3c0fcc
-            machine: Advanced Micro Devices X86-64
-          - arch: aarch64_generic
-            sdk: armsr/armv8/openwrt-sdk-25.12.6-armsr-armv8
-            sha256: cbf3343bc3d6dc6180fc84077b966c13596a79904adaadbfe68409d563b0b596
+          - arch: aarch64_cortex-a53
+            sdk: mediatek/filogic/openwrt-sdk-25.12.6-mediatek-filogic
+            sha256: 1c04ac47bdfc361d6aab299eb520d570e368013dedcb8d29cf39dc7168ae642e
             machine: AArch64
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -52,6 +51,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TUNFLOW_SOURCE_SHA }}
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -68,6 +70,7 @@ jobs:
 
       - name: Resolve host Go path and build source
         run: |
+          test "$(git rev-parse HEAD)" = "$TUNFLOW_SOURCE_SHA"
           echo "TUNFLOW_GO=$(command -v go)" >> "$GITHUB_ENV"
           echo "USE_SOURCE_DIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
 
@@ -95,7 +98,7 @@ jobs:
         env:
           # PKG_BUILD_DIR may be a copied staging tree without .git; inject the
           # real commit explicitly so Settings can show traceable build data.
-          TUNFLOW_COMMIT: ${{ github.sha }}
+          TUNFLOW_COMMIT: ${{ env.TUNFLOW_SOURCE_SHA }}
         run: |
           rm -rf package/tunflow
           cp -a "$GITHUB_WORKSPACE/openwrt" package/tunflow

@@ -812,3 +812,347 @@
     transition: none;
   }
 }
+
+/* Inline route editing and the shared target chooser. */
+.tf-block.rule,
+.tf-block.default,
+.tf-block.group,
+.tf-block.chain {
+  width: 244px;
+}
+.tf-block-body {
+  padding: 10px 15px;
+}
+.tf-block-label {
+  flex: none;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.tf-block-label em {
+  margin-left: auto;
+  font-style: normal;
+  font-size: 11px;
+  color: var(--warning);
+}
+.tf-block.unused {
+  border-style: dashed;
+}
+.tf-heading {
+  min-width: 0;
+  width: 100%;
+  text-align: left;
+}
+.tf-heading strong {
+  display: block;
+  font-size: 15px;
+  line-height: 24px;
+  margin: 4px 0 0;
+}
+.tf-block.rule .tf-heading:hover,
+.tf-block-label:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.tf-route,
+.tf-hop-strip,
+.tf-hop-strip button,
+.tf-hop,
+.tf-pair,
+.tf-choice,
+.tf-find,
+.tf-target-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.tf-route,
+.tf-hop-strip {
+  color: var(--accent);
+  font-weight: 500;
+  font-size: 13px;
+  width: 100%;
+  height: 28px;
+}
+.tf-route {
+  justify-content: space-between;
+  text-align: left;
+}
+.tf-route:hover,
+.tf-hop-strip button:hover {
+  text-decoration: underline;
+}
+.tf-hop-strip button,
+.tf-hop button:first-child {
+  min-width: 0;
+}
+.tf-route span,
+.tf-hop span,
+.tf-hop-strip span,
+.tf-pair span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tf-route svg,
+.tf-hop-strip svg,
+.tf-hop svg {
+  flex: none;
+}
+.tf-quick,
+.tf-fields {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+}
+.tf-quick {
+  gap: 5px;
+}
+.tf-quick input,
+.tf-quick select {
+  font-size: 14px;
+  border-radius: 6px;
+  padding: 4px 6px;
+  width: 100%;
+  background: var(--canvas);
+  color: var(--foreground);
+  border: 1px solid var(--border);
+}
+.tf-quick input {
+  font-weight: 550;
+}
+.tf-hop button:first-child,
+.tf-hop > span {
+  flex: 1;
+  justify-content: flex-start;
+}
+.tf-hop-row small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 5px;
+}
+.tf-hop-row {
+  border-left: 2px solid var(--border);
+  padding-left: 12px;
+}
+.tf-hop .tf-tool {
+  padding: 0 6px;
+}
+.tf-member-link {
+  font-size: 13px;
+  text-align: left;
+  color: var(--accent);
+  padding: 5px 0;
+  overflow-wrap: anywhere;
+}
+.tf-pair {
+  justify-content: space-between;
+  padding: 5px 0;
+  font-size: 13px;
+}
+.tf-pair small {
+  font-size: 12px;
+  color: var(--accent);
+  white-space: nowrap;
+}
+.tf-dim {
+  position: fixed;
+  inset: 0;
+  background: #12203318;
+  z-index: 60;
+}
+.tf-targets {
+  position: fixed;
+  z-index: 61;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(404px, calc(100vw - 20px));
+  max-height: min(78dvh, 520px);
+  padding: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 14px 46px #13213b26;
+  color: var(--foreground);
+  font-size: 14px;
+}
+.tf-targets:not(.anchored) {
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+.tf-targets .tf-inspector-head {
+  padding: 0 0 0 6px;
+  border: 0;
+  font-weight: 600;
+}
+.tf-targets .tf-picker {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.tf-targets .tf-picker p {
+  color: var(--muted);
+  padding: 10px 6px;
+  font-size: 13px;
+}
+.tf-targets button {
+  cursor: pointer;
+}
+.tf-targets .tf-tool {
+  font-size: 13px;
+}
+.tf-targets .tf-tool:last-child {
+  margin-left: auto;
+}
+.tf-find {
+  height: 38px;
+  flex: none;
+  border-radius: 10px;
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  padding: 0 10px;
+  color: var(--muted);
+}
+.tf-find:focus-within {
+  border-color: var(--accent);
+}
+.tf-find input {
+  color: var(--foreground);
+  flex: 1;
+  min-width: 0;
+  outline: none;
+}
+.tf-choice {
+  justify-content: space-between;
+}
+.tf-choice > button:first-child,
+.tf-choice label {
+  min-width: 0;
+  flex: 1;
+}
+.tf-choice button[aria-pressed='true'] {
+  background: var(--accent-soft);
+}
+.tf-choice button[aria-pressed='true'] svg,
+.tf-choice button[aria-pressed='true'] strong {
+  color: var(--accent);
+}
+.tf-inspector .tf-choice label {
+  cursor: pointer;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  padding: 8px 0;
+  color: var(--foreground);
+}
+.tf-inspector .tf-choice input {
+  width: 17px;
+  height: 17px;
+  min-height: 0;
+  accent-color: var(--accent);
+  flex: none;
+}
+.tf-picker button.tf-delay {
+  width: auto;
+  flex: none;
+  font-size: 12px;
+  color: var(--accent);
+}
+.tf-target-actions {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+@container (width < 992px) {
+  .tf-tools:not(.commands) button span {
+    display: none;
+  }
+}
+@container (width < 390px) {
+  .tf-toolbar {
+    padding-inline: 6px;
+  }
+  .tf-select select {
+    max-width: 100px;
+    min-width: 88px;
+  }
+  .tf-tools:not(.commands) button {
+    padding: 0;
+    min-width: 40px;
+  }
+  .tf-tools:not(.commands) {
+    gap: 0;
+  }
+}
+@media (max-width: 639px) {
+  .tf-block.rule,
+  .tf-block.default,
+  .tf-block.group,
+  .tf-block.chain {
+    width: 218px;
+  }
+  .tf-block {
+    height: 120px;
+  }
+  .tf-block-body {
+    padding: 6px 12px;
+  }
+  .tf-block-label,
+  .tf-heading,
+  .tf-route,
+  .tf-hop-strip button {
+    min-height: 36px;
+  }
+  .tf-quick input,
+  .tf-quick select {
+    height: 44px;
+    font-size: 16px;
+  }
+  .tf-targets,
+  .tf-targets.anchored {
+    inset: auto 0 0 !important;
+    width: 100%;
+    max-height: 85dvh;
+    border-radius: 18px 18px 0 0;
+    padding-bottom: max(14px, env(safe-area-inset-bottom));
+    transform: none;
+  }
+  .tf-targets .tf-inspector-head {
+    top: 0;
+    background: none;
+  }
+  .tf-targets .tf-tool,
+  .tf-picker button.tf-delay,
+  .tf-find {
+    min-height: 44px;
+  }
+  .tf-targets input {
+    font-size: 16px;
+  }
+  .tf-heading strong {
+    margin: 0;
+  }
+}
+
+@media (max-width: 639px) {
+  .tf-flow {
+    bottom: 64px;
+  }
+  .tf-zoom {
+    bottom: -55px;
+  }
+  .tf-block .tf-heading strong {
+    font-size: 16px;
+  }
+  .tf-block-label,
+  .tf-block small,
+  .tf-route,
+  .tf-hop-strip {
+    font-size: 14px;
+  }
+  .tf-block-body {
+    padding: 4px 10px;
+  }
+}

@@ -433,3 +433,27 @@ func TestPreflightWaitsForGroupHealthBeforeProbing(t *testing.T) {
 		t.Fatalf("expected registry and member observations, got %d checks", count)
 	}
 }
+
+func TestManualProbeWaitsForExactAdapter(t *testing.T) {
+	var mu sync.Mutex
+	count := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		count++
+		if count == 1 {
+			_, _ = w.Write([]byte(`{"proxies":{"DIRECT":{}}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"proxies":{"tf-probe-proxy":{"history":[]}}}`))
+	}))
+	defer server.Close()
+	if err := waitForAdapter(context.Background(), server.Client(), server.URL, DelaySpec{ProxyName: "tf-probe-proxy"}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if count != 2 {
+		t.Fatalf("expected to wait for the requested adapter, got %d queries", count)
+	}
+}

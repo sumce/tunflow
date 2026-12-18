@@ -53,13 +53,10 @@ func (linuxDelayBackend) ProbeNode(ctx context.Context, spec DelaySpec) (int, er
 		return 0, fmt.Errorf("%w: %v", ErrProbeUnavailable, err)
 	}
 
-	// /version may be available before the group provider is registered.
-	// Wait for the exact adapter rather than treating a startup 404 as
-	// evidence that both probe destinations are unavailable.
-	if spec.Preflight {
-		if err := waitForAdapter(ctx, client, baseURL, spec); err != nil {
-			return 0, err
-		}
+	// /version can respond before the proxy registry is ready, including
+	// for a single manually tested node. A startup 404 is not a failed dial.
+	if err := waitForAdapter(ctx, client, baseURL, spec); err != nil {
+		return 0, err
 	}
 	return probeTargets(ctx, client, baseURL, spec)
 }

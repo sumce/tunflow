@@ -18,7 +18,7 @@ func parseSubscription(data []byte) ([]parsedNode, int, error) {
 	}
 	root, err := normalizeMap(raw)
 	if err != nil {
-		return nil, 0, parseError("subscription YAML must be a mapping")
+		return nil, 0, parseError("subscription response is not a Clash/Mihomo YAML mapping; use a Clash/Mihomo subscription link")
 	}
 	proxies, ok := root["proxies"]
 	if !ok {

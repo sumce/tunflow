@@ -14,6 +14,11 @@ import (
 const (
 	subscriptionFetchTimeout = 20 * time.Second
 	maxSubscriptionRedirects = 5
+	// Many subscription providers select their output format from the client
+	// User-Agent. TunFlow parses Mihomo/Clash YAML, so present a Clash-compatible
+	// Meta client identity instead of the former generic "TunFlow" string, which
+	// made several providers return an HTML landing page or a base64 list.
+	subscriptionUserAgent = "clash.meta"
 )
 
 func defaultHTTPClient() *http.Client {
@@ -82,7 +87,7 @@ func fetchSubscription(ctx context.Context, client *http.Client, rawURL string) 
 		return nil, fetchError("subscription URL is invalid")
 	}
 	request.Header.Set("Accept", "application/yaml, text/yaml, text/plain, */*")
-	request.Header.Set("User-Agent", "TunFlow")
+	request.Header.Set("User-Agent", subscriptionUserAgent)
 	response, err := client.Do(request)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {

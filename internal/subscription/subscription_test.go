@@ -157,6 +157,36 @@ func TestRefreshFailureKeepsPreviousNodes(t *testing.T) {
 	}
 }
 
+func TestSubscriptionFetchUsesClashCompatibleUserAgent(t *testing.T) {
+	var gotUA atomic.Value
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUA.Store(r.UserAgent())
+		w.Header().Set("Content-Type", "text/html; charset=UTF-8")
+		if !strings.Contains(strings.ToLower(r.UserAgent()), "clash") {
+			_, _ = w.Write([]byte("<html><body>use a Clash/Mihomo client to fetch this subscription</body></html>"))
+			return
+		}
+		_, _ = w.Write([]byte(testSubscriptionYAML))
+	}))
+	defer server.Close()
+
+	manager, _ := newTestManager(t, server.Client())
+	sub, err := manager.Create(context.Background(), CreateSubscriptionRequest{
+		Name: "Provider format", Kind: KindURL,
+		URL: server.URL + "/sub?token=fixture-token",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if sub.Status != StatusOK || sub.NodeCount != 2 {
+		t.Fatalf("subscription = %+v, want two imported nodes", sub)
+	}
+	ua, _ := gotUA.Load().(string)
+	if !strings.Contains(strings.ToLower(ua), "clash") {
+		t.Fatalf("subscription fetch User-Agent = %q, want a Clash-compatible identity", ua)
+	}
+}
+
 func TestSubscriptionsDeduplicateNodesAndPreserveSources(t *testing.T) {
 	manager, _ := newTestManager(t, nil)
 	ctx := context.Background()

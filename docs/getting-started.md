@@ -21,12 +21,12 @@
 从当前 PR 的 GitHub Actions `OpenWrt APK` Artifact 下载 `tunflow-openwrt-x86_64-apk`，其中包含 `.apk` 和 `sha256sums`。在安装了 OpenWrt 25.12.x x86_64 的路由器上：
 
 ```sh
-scp tunflow-0.1.0_alpha2-r4.apk root@<router-management-ip>:/tmp/
+scp tunflow-0.1.0_alpha2-r5.apk root@<router-management-ip>:/tmp/
 ssh root@<router-management-ip>
 cd /tmp
-sha256sum tunflow-0.1.0_alpha2-r4.apk
+sha256sum tunflow-0.1.0_alpha2-r5.apk
 apk update
-apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r4.apk
+apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r5.apk
 ```
 
 先核对 SHA-256 与下载来源一致，再安装。软件包会从 OpenWrt 软件源解析依赖：`kmod-tun`、`ip-full`、`firewall4`、`ca-bundle`。Mihomo 内核不是软件包依赖，由 TunFlow 在 WebUI 中下载和校验。
@@ -99,6 +99,8 @@ ssh -N -L 8080:127.0.0.1:8080 root@<router-management-ip>
 - 本地 YAML：粘贴 Clash/Mihomo YAML，或选择本地文件上传。
 
 TunFlow 只解析顶层 `proxies`，不会导入 `rules`、`dns`、`tun`、`proxy-groups` 等系统级配置。无效条目、协议不支持条目和 `dialer-proxy` 会被跳过并计入“跳过条目”；订阅 URL、本地 YAML 正文和节点凭据不会在 API 或日志中返回。
+
+订阅请求使用 Clash/Meta 兼容 User-Agent，以便机场按客户端类型返回 Clash/Mihomo YAML；仍只解析顶层 `proxies`。如果机场只提供 base64 链接，请改用机场的 Clash/Mihomo 订阅链接。
 
 保存后可以点击“重新导入”。刷新失败时，旧节点会保留，失败状态和原因会显示在订阅卡片上；刷新成功会更新时间、节点数和跳过数。
 

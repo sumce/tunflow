@@ -20,7 +20,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=tunflow
 PKG_VERSION:=0.1.0_alpha2
-PKG_RELEASE:=11
+PKG_RELEASE:=12
 TUNFLOW_VERSION:=0.1.0-alpha.2
 
 PKG_LICENSE:=MIT
@@ -86,6 +86,11 @@ define Package/tunflow/install
 
 	$(INSTALL_DIR) $(1)/etc/config
 	$(INSTALL_CONF) ./files/tunflow.config $(1)/etc/config/tunflow
+
+	$(INSTALL_DIR) $(1)/lib/netifd/proto
+	$(INSTALL_BIN) ./files/tunflow-proto.sh $(1)/lib/netifd/proto/tunflow.sh
+	$(INSTALL_DIR) $(1)/www/luci-static/resources/protocol
+	$(INSTALL_DATA) ./files/tunflow.js $(1)/www/luci-static/resources/protocol/tunflow.js
 
 	$(INSTALL_DIR) $(1)/usr/lib/tunflow
 	$(INSTALL_BIN) ./files/tunflow-cleanup.sh $(1)/usr/lib/tunflow/cleanup.sh

@@ -42,7 +42,7 @@ Linux TUN 是承载报文的设备。netifd 管理的逻辑接口为 OpenWrt 提
 
 ## 实现与验证
 
-首次启动前注册带所有权标记的 `proto none` 接口，保留 `tf_<稳定后缀>` 与 `tf<稳定后缀>` 的映射。通过 ubus 查询接口和设备状态。新增或删除自有 UCI 段时请求 netifd 重新加载，拒绝合并未提交的网络修改。原生路径使用 gVisor，运行中策略通过回环控制端口更新。实测边界见 [Spike 005](../spikes/005-canvas.md)。
+r11 首次启动前注册带所有权标记的 `proto none` 接口，保留 `tf_<稳定后缀>` 与 `tf<稳定后缀>` 的映射。通过 ubus 查询接口和设备状态。新增或删除自有 UCI 段时请求 netifd 重新加载，拒绝合并未提交的网络修改。原生路径使用 gVisor，运行中策略通过回环控制端口更新。实测边界见 [Spike 005](../spikes/005-canvas.md)。
 
 ### P1 的分流边界
 
@@ -53,3 +53,9 @@ Linux TUN 是承载报文的设备。netifd 管理的逻辑接口为 OpenWrt 提
 ## 影响
 
 默认采用共享 Mihomo 实例，每个接口拥有具名 Listener 和独立策略。同一实例共享 DNS，独立 DNS 需要隔离运行。新增策略时优先复用接口内的规则编译与引用检查。多接口、策略组和链路的交付顺序见[路线图](../roadmap.md)。
+
+## r12 地址上报
+
+采用 netifd 的 shell 协议 `tunflow`。设备关联仍由 UCI 提供，协议保持 pending，控制器在核对设备、归属别名和实际 CIDR 后发送 `notify_proto`。用 `address-external` 保留 Mihomo 的地址所有权。控制器回读逻辑设备和地址，不向 netifd 提交网关、DNS 或路由。LuCI 只提供协议名与标准接口状态，接口仍由 TunFlow 创建。
+
+协议脚本尚未加载时让现有网络保持在线。旧映射只在设备离线且 UCI 归属一致时切换协议。IPv4 手动选址沿用原子网编号，以保持原有 IPv6 地址与专用表的唯一性。变更地址族时先移出该监听器，清理已验证归属的脱离规则后再复用设备名。复现方法见 [Spike 010](../spikes/010-native-addresses.md)。

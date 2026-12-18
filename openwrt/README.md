@@ -1,6 +1,6 @@
 # TunFlow OpenWrt 安装包（0.1.0-alpha.2）
 
-本目录提供 **OpenWrt 25.12.6 x86_64 和 aarch64_generic** 可安装的 TunFlow 体验版：一个 `tunflow` 二进制（内嵌 WebUI）+ procd 服务 + UCI 配置 + 卸载清理辅助脚本。Mihomo 内核仍由 TunFlow 在运行时下载、校验和运行，**不是**本软件包的依赖。0.1.0-alpha.2（包 release 11）包含原生 netifd 接口、可执行画布、多订阅管理、节点聚合与筛选、手动节点、真实 Mihomo 节点延迟检测、虚拟接口节点模式、运行中更换出口预检、切换与重启期间的流量保护、独立回滚、接口重启、分层诊断和首次使用引导。
+本目录提供 **OpenWrt 25.12.6 x86_64 和 aarch64_generic** 可安装的 TunFlow 体验版：一个 `tunflow` 二进制（内嵌 WebUI）+ procd 服务 + UCI 配置 + netifd 协议 + LuCI 协议模块 + 卸载清理辅助脚本。Mihomo 内核仍由 TunFlow 在运行时下载、校验和运行，**不是**本软件包的依赖。0.1.0-alpha.2（包 release 11）包含原生 netifd 接口、可执行画布、多订阅管理、节点聚合与筛选、手动节点、真实 Mihomo 节点延迟检测、虚拟接口节点模式、运行中更换出口预检、切换与重启期间的流量保护、独立回滚、接口重启、分层诊断和首次使用引导。
 
 > 这是 alpha 体验包，不是正式 Release。构建目标为 x86_64 和 aarch64_generic；管理端只监听回环地址，默认启用独立的管理员和只读凭据，必须通过 SSH 端口转发或受控本机环境访问，不能暴露到 LAN/WAN。
 
@@ -9,10 +9,10 @@
 从 PR 的 GitHub Actions Artifact 按 `cat /etc/apk/arch` 的结果下载 `tunflow-openwrt-x86_64-apk` 或 `tunflow-openwrt-aarch64_generic-apk`（压缩包内包含 `.apk` 与 `sha256sums`），在路由器上安装：
 
 ```sh
-scp tunflow-0.1.0_alpha2-r11.apk root@<router>:/tmp/
+scp tunflow-0.1.0_alpha2-r12.apk root@<router>:/tmp/
 ssh root@<router>
 apk update
-apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r11.apk
+apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r12.apk
 ```
 
 包依赖会由软件源解析：`kmod-tun`、`ip-full`、`firewall4`、`ca-bundle`。安装完成后服务默认启用并启动，监听 `127.0.0.1:8080`。若需要手动管理：
@@ -24,6 +24,12 @@ apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r11.apk
 /etc/init.d/tunflow enable
 /etc/init.d/tunflow disable
 ```
+
+### 在 LuCI 查看接口地址
+
+安装包包含 `/lib/netifd/proto/tunflow.sh` 和 LuCI 协议显示模块。OpenWrt 25.12 在 netifd 启动时扫描协议脚本。**首次安装或从 r11 升级，建议在维护窗口重启一次路由器**，再启动原生接口。仅重启 TunFlow 或重载网络配置不会让已运行的 netifd 发现新脚本。安装过程不会主动重启整机网络。在此之前可在 TunFlow 读取 TUN 实际地址，旧接口仍可转发。
+
+在 LuCI「网络 → 接口」找到对应的逻辑名。协议应显示 TunFlow。停止后保留映射，实时地址消失。详见[地址上报验证](../docs/spikes/010-native-addresses.md)。
 
 ## 配置与访问
 

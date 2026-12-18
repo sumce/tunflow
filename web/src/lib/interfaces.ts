@@ -6,6 +6,11 @@ export type VirtualInterface = {
   name: string
   sourceIp: string
   logicalName?: string
+  configuredIPv4?: string
+  tunIPv4?: string
+  tunIPv6?: string
+  tunMTU?: number
+  netifdProtocol?: 'tunflow' | 'none'
   revision?: number
   ruleCount?: number
   exitMode: InterfaceExitMode
@@ -50,6 +55,7 @@ export type InterfaceDiagnostics = {
 }
 
 export type InterfaceInput = {
+  tunIPv4?: string
   name: string
   sourceIp?: string
   /** Omitted on create means socks5; omitted on update keeps the current mode. */
@@ -64,6 +70,8 @@ export type InterfaceInput = {
 export type InterfaceErrorKind =
   | 'isolation_change'
   | 'stale_policy'
+  | 'invalid_tun_address'
+  | 'tun_address_in_use'
   | 'native_not_ready'
   | 'invalid_policy'
   | 'invalid_request'
@@ -93,7 +101,7 @@ export class InterfaceApiError extends Error {
 }
 
 const ERROR_BY_STATUS: Record<number, Partial<Record<string, InterfaceErrorKind>>> = {
-  400: { invalid_request: 'invalid_request' },
+  400: { invalid_request: 'invalid_request', invalid_tun_address: 'invalid_tun_address' },
   403: { forbidden: 'forbidden' },
   404: {
     interface_not_found: 'interface_not_found',
@@ -104,6 +112,7 @@ const ERROR_BY_STATUS: Record<number, Partial<Record<string, InterfaceErrorKind>
     stale_policy: 'stale_policy',
     invalid_policy: 'invalid_policy',
     native_not_ready: 'native_not_ready',
+    tun_address_in_use: 'tun_address_in_use',
     interface_exists: 'interface_exists',
     node_in_use: 'node_in_use',
     core_not_prepared: 'core_not_prepared',
@@ -122,6 +131,11 @@ export function isVirtualInterface(value: unknown): value is VirtualInterface {
   return (
     typeof value.id === 'string' &&
     typeof value.name === 'string' &&
+    (value.configuredIPv4 === undefined || typeof value.configuredIPv4 === 'string') &&
+    (value.tunIPv4 === undefined || typeof value.tunIPv4 === 'string') &&
+    (value.tunIPv6 === undefined || typeof value.tunIPv6 === 'string') &&
+    (value.tunMTU === undefined || typeof value.tunMTU === 'number') &&
+    (value.netifdProtocol === undefined || value.netifdProtocol === 'tunflow' || value.netifdProtocol === 'none') &&
     typeof value.sourceIp === 'string' &&
     (value.exitMode === 'socks5' || value.exitMode === 'node' || value.exitMode === 'policy') &&
     typeof value.nodeId === 'string' &&

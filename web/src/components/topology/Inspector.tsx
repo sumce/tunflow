@@ -354,6 +354,16 @@ export function Inspector({
                 <dd>{doc.logicalName}</dd>
                 <dt>{t('canvas.device')}</dt>
                 <dd>{item.device}</dd>
+                <dt>{item.state === 'stopped' ? t('interfaces.address.reserved') : 'TUN IPv4'}</dt>
+                <dd className="wrap-anywhere">
+                  {item.state === 'stopped' ? item.configuredIPv4 || '—' : item.tunIPv4 || '—'}
+                </dd>
+                {item.tunIPv6 && (
+                  <>
+                    <dt>TUN IPv6</dt>
+                    <dd className="wrap-anywhere">{item.tunIPv6}</dd>
+                  </>
+                )}
                 <dt>{t('canvas.state')}</dt>
                 <dd>{doc.revision ? 'v' + doc.revision : t('canvas.unapplied')}</dd>
                 <dt>{t('canvas.runtime')}</dt>

@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | M0 控制器与 WebUI | Go 单二进制、SQLite、回环管理界面，OpenWrt 默认双角色认证 | [Spike 002](spikes/002-m0-baseline-smoke.md) |
 | M1 内核管理 | 官方发布解析、下载校验、取消与恢复、提取和执行验证。支持稳定版检查、激活、回退与失败恢复 | [Spike 003](spikes/003-core-download-smoke.md) · [ADR-0003](adr/0003-core-updates.md) |
+| 原生接口地址 | r12 支持 LuCI 地址上报、创建时选址与冲突检查 | [Spike 010](spikes/010-native-addresses.md) |
 | 单接口试用 | 一个来源 IPv4 的 TCP 流量，一个节点或手动 SOCKS5。支持切换保护和诊断 | [试用指南](getting-started.md) · [Spike 004](spikes/004-interface-switch.md) |
 | 订阅、节点与打包 | 多订阅计划、失败重试、实测延迟、OpenWrt x86_64 和 aarch64_generic APK | [打包说明](../openwrt/README.md) |
 

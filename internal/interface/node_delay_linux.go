@@ -53,6 +53,14 @@ func (linuxDelayBackend) ProbeNode(ctx context.Context, spec DelaySpec) (int, er
 		return 0, fmt.Errorf("%w: %v", ErrProbeUnavailable, err)
 	}
 
+	// /version may be available before the group provider is registered.
+	// Wait for the exact adapter rather than treating a startup 404 as
+	// evidence that both probe destinations are unavailable.
+	if spec.Preflight {
+		if err := waitForAdapter(ctx, client, baseURL, spec); err != nil {
+			return 0, err
+		}
+	}
 	return probeTargets(ctx, client, baseURL, spec)
 }
 
@@ -104,4 +112,34 @@ func requestDelay(ctx context.Context, client *http.Client, baseURL string, spec
 		return 0, fmt.Errorf("%w: invalid delay result", ErrProbeUnavailable)
 	}
 	return *payload.Delay, nil
+}
+
+func waitForAdapter(ctx context.Context, client *http.Client, baseURL string, spec DelaySpec) error {
+	ready, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(80 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		req, err := http.NewRequestWithContext(ready, http.MethodGet, baseURL+"/proxies/"+url.PathEscape(spec.ProxyName), nil)
+		if err != nil {
+			return ErrProbeUnavailable
+		}
+		req.Header.Set("Authorization", "Bearer "+spec.Secret)
+		resp, err := client.Do(req)
+		if err != nil {
+			return ErrProbeUnavailable
+		}
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			return nil
+		}
+		if resp.StatusCode != http.StatusNotFound {
+			return ErrProbeUnavailable
+		}
+		select {
+		case <-ready.Done():
+			return ErrProbeUnavailable
+		case <-ticker.C:
+		}
+	}
 }

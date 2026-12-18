@@ -243,3 +243,24 @@ func TestInterfaceSwitchFailureCodesAreExplicit(t *testing.T) {
 		})
 	}
 }
+
+func (s *stubInterfaces) TraceRoute(context.Context, string, iface.RouteSample) (iface.RouteResult, error) {
+	return iface.RouteResult{Device: "uplab", Expected: "original", Revision: 3, Match: true}, nil
+}
+
+func TestIngressRouteSample(t *testing.T) {
+	handler := New(Config{Interfaces: &stubInterfaces{}})
+	path := "/api/v1/interfaces/if_example/policy/trace"
+	input := `{"source":"192.0.2.10","destination":"203.0.113.80","ingress":"lanlab"}`
+	for _, test := range []struct {
+		body, origin string
+		status       int
+	}{
+		{input, "", 200}, {input, "https://outside.example.invalid", 403}, {`{"source":"","source":""}`, "", 400}, {`{"raw":true}`, "", 400},
+	} {
+		rec := doInterfaceRequest(t, handler, http.MethodPost, path, test.body, map[string]string{"Content-Type": "application/json", "Origin": test.origin})
+		if rec.Code != test.status {
+			t.Fatalf("trace returned %d, want %d", rec.Code, test.status)
+		}
+	}
+}

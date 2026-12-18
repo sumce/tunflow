@@ -203,6 +203,7 @@ func Mount(r chi.Router, cfg Config) {
 		api.Put("/v1/interfaces/{id}/policy", h.handlePolicy)
 		api.Post("/v1/interfaces/{id}/policy/validate", h.handlePolicy)
 		api.Post("/v1/interfaces/{id}/policy/apply", h.handlePolicy)
+		api.Post("/v1/interfaces/{id}/policy/trace", h.handleRouteSample)
 		api.Get("/v1/subscriptions", h.handleListSubscriptions)
 		api.Post("/v1/subscriptions", h.handleCreateSubscription)
 		api.Get("/v1/subscriptions/{id}", h.handleGetSubscription)
@@ -430,7 +431,7 @@ func allowedMethods(path string) string {
 			if action == "policy" && id != "" {
 				return http.MethodGet + ", " + http.MethodPut
 			}
-			if (action == "policy/validate" || action == "policy/apply") && id != "" {
+			if (action == "policy/validate" || action == "policy/apply" || action == "policy/trace") && id != "" {
 				return http.MethodPost
 			}
 			if action == "diagnostics" && id != "" {

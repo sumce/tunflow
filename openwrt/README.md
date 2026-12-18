@@ -1,6 +1,6 @@
 # TunFlow OpenWrt 安装包（0.1.0-alpha.2）
 
-本目录提供 **OpenWrt 25.12.6 x86_64** 可安装的 TunFlow 体验版：一个 `tunflow` 二进制（内嵌 WebUI）+ procd 服务 + UCI 配置 + 卸载清理辅助脚本。Mihomo 内核仍由 TunFlow 在运行时下载、校验和运行，**不是**本软件包的依赖。0.1.0-alpha.2（包 release 6）包含原生 netifd 接口、可执行画布、多订阅管理、节点聚合与筛选、手动节点、真实 Mihomo 节点延迟检测、虚拟接口节点模式、运行中更换出口预检、切换与重启期间的流量保护、独立回滚、接口重启、分层诊断和首次使用引导。
+本目录提供 **OpenWrt 25.12.6 x86_64** 可安装的 TunFlow 体验版：一个 `tunflow` 二进制（内嵌 WebUI）+ procd 服务 + UCI 配置 + 卸载清理辅助脚本。Mihomo 内核仍由 TunFlow 在运行时下载、校验和运行，**不是**本软件包的依赖。0.1.0-alpha.2（包 release 7）包含原生 netifd 接口、可执行画布、多订阅管理、节点聚合与筛选、手动节点、真实 Mihomo 节点延迟检测、虚拟接口节点模式、运行中更换出口预检、切换与重启期间的流量保护、独立回滚、接口重启、分层诊断和首次使用引导。
 
 > 这是 alpha 体验包，不是正式 Release。当前仅构建 x86_64；管理端只监听回环地址，没有认证，必须通过 SSH 端口转发或受控本机环境访问，不能暴露到 LAN/WAN。
 
@@ -9,10 +9,10 @@
 从 PR 的 GitHub Actions Artifact 下载 `tunflow-openwrt-x86_64-apk`（压缩包内包含 `.apk` 与 `sha256sums`），在路由器上安装：
 
 ```sh
-scp tunflow-0.1.0_alpha2-r6.apk root@<router>:/tmp/
+scp tunflow-0.1.0_alpha2-r7.apk root@<router>:/tmp/
 ssh root@<router>
 apk update
-apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r6.apk
+apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r7.apk
 ```
 
 包依赖会由软件源解析：`kmod-tun`、`ip-full`、`firewall4`、`ca-bundle`。安装完成后服务默认启用并启动，监听 `127.0.0.1:8080`。若需要手动管理：

@@ -98,3 +98,30 @@ func (h *handler) handlePolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, result)
 }
+
+func (h *handler) handleRouteSample(w http.ResponseWriter, r *http.Request) {
+	if !h.authorizeWrite(w, r) {
+		return
+	}
+	svc, ok := h.interfaces.(interface {
+		TraceRoute(context.Context, string, iface.RouteSample) (iface.RouteResult, error)
+	})
+	if !ok {
+		writeInternalError(w)
+		return
+	}
+	var sample iface.RouteSample
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1024))
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if err != nil || uniqueKeys(json.NewDecoder(bytes.NewReader(raw)), 0) != nil || d.Decode(&sample) != nil || d.Decode(new(any)) != io.EOF {
+		writeJSON(w, 400, ErrorResponse{Error: "invalid_request", Message: "invalid route sample"})
+		return
+	}
+	result, err := svc.TraceRoute(r.Context(), chi.URLParam(r, "id"), sample)
+	if err != nil {
+		writeInterfaceError(w, err)
+		return
+	}
+	writeJSON(w, 200, result)
+}

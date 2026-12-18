@@ -20,7 +20,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=tunflow
 PKG_VERSION:=0.1.0_alpha2
-PKG_RELEASE:=6
+PKG_RELEASE:=7
 TUNFLOW_VERSION:=0.1.0-alpha.2
 
 PKG_LICENSE:=MIT
@@ -47,7 +47,7 @@ endef
 
 define Package/tunflow/description
   TunFlow manages Mihomo, subscriptions and proxy nodes. Each native TUN
-  interface has its own ordered IPv4 rules and default proxy. OpenWrt selects
+  interface has its own ordered rules and an explicit default action. OpenWrt selects
   ingress. Existing single-source IPv4 TCP configurations keep their scope.
   The Controller listens on loopback only.
 endef

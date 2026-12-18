@@ -13,6 +13,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sumce/tunflow/internal/core"
+	"github.com/sumce/tunflow/internal/routing"
 	"github.com/sumce/tunflow/internal/subscription"
 )
 
@@ -79,6 +80,39 @@ func (m *Manager) TestNodeDelay(ctx context.Context, node subscription.Node) (in
 // probeNode does not acquire m.mu. A switch already holds the mutation lock
 // and uses the same core as the running interface, not the newest download.
 func (m *Manager) probeNode(ctx context.Context, binaryPath string, node subscription.Node, preflight bool) (int, error) {
+	return m.runProbe(ctx, binaryPath, preflight, func(spec *DelaySpec) error { return writeDelayConfig(*spec, node) })
+}
+
+func (m *Manager) probePath(ctx context.Context, binary, scope string, p routing.Policy, target string) error {
+	if routing.NodeID(target) != "" {
+		node, err := m.requireNode(ctx, target)
+		if err != nil {
+			return err
+		}
+		_, err = m.probeNode(ctx, binary, node, true)
+		return err
+	}
+	var b outbounds
+	names, err := b.add(ctx, m, scope, p, []string{target})
+	if err != nil {
+		return err
+	}
+	_, err = m.runProbe(ctx, binary, true, func(spec *DelaySpec) error {
+		spec.ProxyName = names[target]
+		data, err := yaml.Marshal(map[string]any{
+			"mode": "rule", "log-level": "silent", "ipv6": false, "allow-lan": false,
+			"external-controller": fmt.Sprintf("127.0.0.1:%d", spec.ControlPort), "secret": spec.Secret,
+			"proxies": b.proxies, "proxy-groups": b.groups, "rules": []string{"MATCH,REJECT"},
+		})
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(spec.ConfigPath, data, 0600)
+	})
+	return err
+}
+
+func (m *Manager) runProbe(ctx context.Context, binaryPath string, preflight bool, write func(*DelaySpec) error) (int, error) {
 	delayRoot := filepath.Join(m.runtimeDir, "node-delay")
 	if err := os.MkdirAll(delayRoot, 0o700); err != nil {
 		return 0, fmt.Errorf("%w: create probe directory: %v", subscription.ErrDelayFailed, err)
@@ -108,7 +142,7 @@ func (m *Manager) probeNode(ctx context.Context, binaryPath string, node subscri
 		ProxyGroup:  "TF-Probe",
 		Preflight:   preflight,
 	}
-	if err := writeDelayConfig(spec, node); err != nil {
+	if err := write(&spec); err != nil {
 		return 0, err
 	}
 	delay, err := m.delay.ProbeNode(ctx, spec)

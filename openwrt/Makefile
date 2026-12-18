@@ -20,7 +20,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=tunflow
 PKG_VERSION:=0.1.0_alpha2
-PKG_RELEASE:=3
+PKG_RELEASE:=4
 TUNFLOW_VERSION:=0.1.0-alpha.2
 
 PKG_LICENSE:=MIT

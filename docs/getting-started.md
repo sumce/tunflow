@@ -21,12 +21,12 @@
 从当前 PR 的 GitHub Actions `OpenWrt APK` Artifact 下载 `tunflow-openwrt-x86_64-apk`，其中包含 `.apk` 和 `sha256sums`。在安装了 OpenWrt 25.12.x x86_64 的路由器上：
 
 ```sh
-scp tunflow-0.1.0_alpha2-r3.apk root@<router-management-ip>:/tmp/
+scp tunflow-0.1.0_alpha2-r4.apk root@<router-management-ip>:/tmp/
 ssh root@<router-management-ip>
 cd /tmp
-sha256sum tunflow-*.apk
+sha256sum tunflow-0.1.0_alpha2-r4.apk
 apk update
-apk add --allow-untrusted /tmp/tunflow-*.apk
+apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r4.apk
 ```
 
 先核对 SHA-256 与下载来源一致，再安装。软件包会从 OpenWrt 软件源解析依赖：`kmod-tun`、`ip-full`、`firewall4`、`ca-bundle`。Mihomo 内核不是软件包依赖，由 TunFlow 在 WebUI 中下载和校验。
@@ -49,13 +49,14 @@ logread -e tunflow | tail -n 20
 /etc/init.d/tunflow disable
 ```
 
-### 从 alpha.1 升级
+### 从旧版升级
 
-直接安装新 APK 即可；OpenWrt 包管理器会停止旧服务、替换二进制和 init/UCI 文件，再由新版本启动。SQLite 数据库会自动执行追加迁移，默认数据目录 `/srv/tunflow` 中的订阅、节点、接口配置和已校验的内核压缩包会保留。不要手工删除 `/srv/tunflow`。
+安装新 APK 后，procd 会依据可执行文件变化重新加载服务。升级涉及控制器重启，期间可能暂时恢复原路，请暂停需要代理的业务。SQLite 数据库会自动执行追加迁移，默认数据目录 `/srv/tunflow` 中的订阅、节点、接口配置和已校验的内核压缩包会保留。不要手工删除 `/srv/tunflow`。
 
-升级后验证：
+服务恢复后，确认进程和磁盘上程序的 SHA-256 一致。同一个 alpha 版本的不同包修订号在 WebUI 中会显示相同的版本号。如果进程仍指向旧程序，执行 `/etc/init.d/tunflow restart` 后重新检查。
 
 ```sh
+sha256sum /proc/$(pidof tunflow)/exe /usr/bin/tunflow
 curl http://127.0.0.1:8080/api/v1/system/info
 curl http://127.0.0.1:8080/api/v1/core/runtime
 ```

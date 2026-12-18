@@ -10,6 +10,7 @@
 - Node page controls for single/multi/all selection, delay or download tests with confirmation and estimated traffic (max 4 MiB per node, 15 s), progress, cancel, latest health/latency/speed, recent test time, per-node history, and sorting by latency/speed/name.
 - Unified build metadata: full `0.1.0-alpha.2-r13` version, package revision, WebUI/Controller versions, Git commit, build time and architecture, shown in Settings; OpenWrt/Mihomo/netifd details come from live status.
 - Explicit canvas Auto layout that arranges all rendered objects deterministically, enters undo history and never overwrites saved manual positions without a click.
+- Proxy group cards are compact and collapsed to a member count by default; expanding shows members in an eight-row grid, so a 100-member group no longer floods the canvas with cards and dashed wires. Expansion is view-only and never changes policy.
 - HTTPS proxy option in manual node form mapped to Mihomo `http` with forced `tls: true`.
 
 ### Changed
@@ -21,6 +22,8 @@
 ### Fixed
 
 - Windows development hosts no longer fail `InitAccess` solely because NTFS does not expose POSIX group/other mode bits; Unix builds retain the strict `0600` check.
+- Empty Mihomo connection snapshots (`connections: null`) are now correctly represented as zero open connections by the dashboard instead of "unavailable".
+- The dashboard's selected-group label uses the intended separator instead of a corrupted character, and the settings page no longer shows a duplicated `v` in the Mihomo version.
 - HTTP method allowlist now covers dashboard, metrics, operations, core activate, node exit/speedtest and node-test routes.
 - Previous overview module status no longer labels implemented diagnostics as planned.
 

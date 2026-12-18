@@ -214,7 +214,7 @@ function SystemFacts({
           <AboutRow label={t('settings.system.mihomo')}>
             <span className="inline-flex flex-wrap items-center gap-2">
               <Badge tone={status?.mihomo.available && status.mihomo.running ? 'success' : 'neutral'}>{status?.mihomo.available ? (status.mihomo.running ? t('settings.system.running') : t('settings.system.notRunning')) : unavailable}</Badge>
-              <span className="font-mono text-xs">{status?.mihomo.version ? `v${status.mihomo.version}` : ''}</span>
+              <span className="font-mono text-xs">{status?.mihomo.version ?? ''}</span>
             </span>
           </AboutRow>
           <AboutRow label={t('settings.system.netifd')}><Badge tone={netifdTone}>{netifdLabel}</Badge><span className="mt-2 block text-xs leading-5 text-muted">{netifdNote}</span></AboutRow>

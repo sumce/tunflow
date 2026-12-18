@@ -75,6 +75,8 @@ type Content = {
   pending?: boolean
   previous?: string
   unused?: boolean
+  expanded?: boolean
+  toggleMembers?: () => void
 }
 type Block = Node<Content & { issue?: string; active: boolean; inspect: () => void }, 'block'>
 
@@ -189,6 +191,22 @@ function FlowBlock({ data, id }: NodeProps<Block>) {
                   </button>
                 ))}
               </div>
+            ) : data.kind === 'group' && data.toggleMembers ? (
+              <button
+                type="button"
+                className="tf-group-toggle nodrag focus-ring flex max-w-full items-center gap-1 text-xs text-muted hover:text-foreground"
+                aria-expanded={!!data.expanded}
+                title={data.expanded ? t('canvas.collapseMembers') : t('canvas.expandMembers')}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  data.toggleMembers?.()
+                }}
+              >
+                <span className="truncate">
+                  {data.detail} · {t(data.expanded ? 'canvas.collapseMembers' : 'canvas.expandMembers')}
+                </span>
+                <ChevronDown size={13} className={data.expanded ? 'shrink-0 rotate-180 transition-transform' : 'shrink-0 transition-transform'} aria-hidden="true" />
+              </button>
             ) : (
               <small title={data.detail}>{data.detail}</small>
             )}
@@ -297,6 +315,9 @@ export function PolicyFlow({
   const container = useRef<HTMLDivElement>(null)
   const [zoom, setZoom] = useState(view.viewport?.zoom ?? 1)
   const [edge, setEdge] = useState('')
+  // Large proxy groups are rendered as one compact card by default. Expanding
+  // is a view-only preference and never changes policy semantics or layout.
+  const [expandedGroups, setExpandedGroups] = useState<string[]>([])
   // React Flow uses measured sizes to keep handle bounds across controlled
   // node updates. Keep these transient dimensions out of the saved layout.
   const [measured, setMeasured] = useState(() => new Map<string, NonNullable<Block['measured']>>())
@@ -707,6 +728,17 @@ export function PolicyFlow({
     const depth = levels.get(id) ?? 0
     columns.set(depth, [...(columns.get(depth) ?? []), id])
   }
+  // Large groups expand into a readable grid instead of one very tall column.
+  // Eight cards per lane keep the canvas useful; collapsed groups render only
+  // their summary card until the user explicitly expands them.
+  const rowsPerLane = 8
+  const depthX = new Map<number, number>()
+  let nextColumnX = mobile ? 292 : 606
+  for (const depth of Array.from(columns.keys()).sort((a, b) => a - b)) {
+    depthX.set(depth, nextColumnX)
+    const lanes = Math.max(1, Math.ceil((columns.get(depth)?.length ?? 0) / rowsPerLane))
+    nextColumnX += lanes * 312
+  }
   const mid =
     offsetY +
     (Math.max(draft.rules.length, ...Array.from(columns.values(), (c) => c.length - 1)) * step) / 2
@@ -871,14 +903,21 @@ export function PolicyFlow({
     const depth = levels.get(id) ?? 0
     const column = columns.get(depth)!
     const i = column.indexOf(id)
+    const lane = Math.floor(i / rowsPerLane)
+    const row = i % rowsPerLane
+    const rows = Math.min(rowsPerLane, column.length - lane * rowsPerLane)
+    const depthStart = depthX.get(depth) ?? (mobile ? 292 : 606)
     const node = exits.get(id)
     const g = draft.groups?.find((x) => x.id === id)
     const chain = draft.chains?.find((x) => x.id === id)
     const status = doc.groupStatus?.find((x) => x.id === id && !x.chainId)
     const action = id.startsWith('action:')
     const kind = g ? 'group' : chain ? 'chain' : action ? 'action' : 'exit'
+    const groupExpanded = g ? expandedGroups.includes(id) : false
     const detail = g
-      ? g.members.map(name).join(' / ') || t('canvas.empty_group')
+      ? g.members.length === 0
+        ? t('canvas.empty_group')
+        : t('canvas.groupMemberCount', { count: g.members.length })
       : chain
         ? t('canvas.short_chain')
         : node
@@ -892,7 +931,7 @@ export function PolicyFlow({
               : id === 'action:original'
                 ? t('canvas.notReady')
                 : t('canvas.missing_node')
-    block(id, (mobile ? 292 : 606) + depth * 312, mid + (i - (column.length - 1) / 2) * step, {
+    block(id, depthStart + lane * 312, mid + (row - (rows - 1) / 2) * step, {
       kind,
       title: name(id),
       label: g
@@ -908,8 +947,38 @@ export function PolicyFlow({
       detail: issue(id) || detail,
       unused: ![...paths.values()].some((ids) => ids.includes(id)),
       hops: chain?.hops.map((h) => ({ id: h, name: name(h), open: () => inspect(h || id) })),
+      expanded: g ? groupExpanded : undefined,
+      toggleMembers: g
+        ? () =>
+            setExpandedGroups((current) =>
+              current.includes(id) ? current.filter((value) => value !== id) : [...current, id],
+            )
+        : undefined,
     })
   })
+  // A group shows one compact summary card by default, even when it contains
+  // dozens of members. Only a node with no other visible reference is hidden;
+  // expanding the group or selecting it reveals its members again.
+  const groupHidden = new Map<string, string>()
+  const usedOutsideGroups = new Set<string>([
+    ...used,
+    ...(draft.chains ?? []).flatMap((c) => c.hops),
+    ...(draft.groups ?? [])
+      .filter((g) => expandedGroups.includes(g.id))
+      .flatMap((g) => g.members),
+  ])
+  if (selected) usedOutsideGroups.add(selected)
+  const collapsedGroups = new Set<string>()
+  for (const g of draft.groups ?? []) {
+    if (expandedGroups.includes(g.id)) continue
+    collapsedGroups.add(g.id)
+    for (const member of g.members) {
+      if (!usedOutsideGroups.has(member) && !groupHidden.has(member)) groupHidden.set(member, g.id)
+    }
+  }
+  for (const w of edges) {
+    if (w.data?.member && (collapsedGroups.has(w.source) || groupHidden.has(w.target))) w.hidden = true
+  }
   const hiddenBy = new Map<string, string>()
   frames.forEach((f, i) => {
     const chain = draft.chains?.find((c) => f.items.includes(c.id))
@@ -948,7 +1017,7 @@ export function PolicyFlow({
       }
     }
   })
-  for (const b of blocks) if (hiddenBy.has(b.id)) b.hidden = true
+  for (const b of blocks) if (hiddenBy.has(b.id) || groupHidden.has(b.id)) b.hidden = true
   const obstacles = blocks
     .filter((b) => !b.hidden)
     .map((b) => ({

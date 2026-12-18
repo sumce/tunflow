@@ -125,6 +125,8 @@ SQLite 使用 `modernc.org/sqlite` 驱动。已存储的订阅和节点信息由
 - 提供连通性、DNS、路由、规则命中的诊断入口。
 - 日志流与事件总线供 WebUI 实时展示。
 
+> **2026-12-18，r13**　`internal/monitor` 已实现真实观测聚合：读取每接口 TUN 采样并保留 6 分钟 2 秒级明细与 24 小时分钟桶（仅内存），今日/累计字节低频持久化到既有 settings；`/api/v1/system/status` 在 Linux 读取 `/proc` 的 CPU、内存、负载和 uptime，并只读探测 ubus 的 tunflow handler 加载状态。缺失观测以 `null`/不可用呈现，`available:false` 不伪造 0。`internal/quality` 提供单 worker 串行延迟/测速任务、进度与取消、最近 200 条持久化终态历史；下载测速经隔离 Mihomo 节点代理最多读取 4 MiB / 15 秒，不改运行接口或策略。版本元数据由 `openwrt/Makefile` 与 CI 的 ldflags 注入 `main.version/packageRevision/webuiVersion/commit/buildTime`，`/api/v1/system/info` 与设置页共用。
+
 ## 5. 配置事务与协调
 
 1. 读取草稿及基准版本，检查规则顺序、目标引用、冲突和作用范围。

@@ -21,7 +21,9 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/sumce/tunflow/internal/core"
+	"github.com/sumce/tunflow/internal/monitor"
 	"github.com/sumce/tunflow/internal/operations"
+	"github.com/sumce/tunflow/internal/quality"
 )
 
 const (
@@ -42,6 +44,12 @@ type Config struct {
 	// Version is the controller version reported by health and system info.
 	// An empty value falls back to DefaultVersion.
 	Version string
+	// WebUIVersion is the version of the embedded WebUI asset. Revision,
+	// Commit and BuildTime are optional release metadata stamped by the build.
+	WebUIVersion string
+	Revision     string
+	Commit       string
+	BuildTime    string
 
 	// WebUIEmbedded reports whether WebUI assets were compiled into the binary.
 	WebUIEmbedded bool
@@ -73,6 +81,14 @@ type Config struct {
 	// Nodes serves the deduplicated node catalog, manual nodes and delay
 	// checks. A nil value makes those endpoints return 500 internal_error.
 	Nodes NodeService
+
+	// Monitor supplies real, bounded dashboard observations. When nil the
+	// monitoring endpoints return 503 instead of fabricated zeroes.
+	Monitor *monitor.Service
+
+	// Quality owns asynchronous node delay/speed probes and their bounded
+	// history. When nil the node-test endpoints return 503.
+	Quality *quality.Service
 }
 
 // HealthResponse is the body returned by GET /api/v1/health.
@@ -85,13 +101,17 @@ type HealthResponse struct {
 
 // SystemInfoResponse is the body returned by GET /api/v1/system/info.
 type SystemInfoResponse struct {
-	Name          string `json:"name"`
-	Version       string `json:"version"`
-	GoVersion     string `json:"goVersion"`
-	OS            string `json:"os"`
-	Arch          string `json:"arch"`
-	WebUIEmbedded bool   `json:"webUIEmbedded"`
-	WebUISource   string `json:"webUISource"`
+	Name            string `json:"name"`
+	Version         string `json:"version"`
+	PackageRevision string `json:"packageRevision,omitempty"`
+	WebUIVersion    string `json:"webUIVersion,omitempty"`
+	Commit          string `json:"commit,omitempty"`
+	BuildTime       string `json:"buildTime,omitempty"`
+	GoVersion       string `json:"goVersion"`
+	OS              string `json:"os"`
+	Arch            string `json:"arch"`
+	WebUIEmbedded   bool   `json:"webUIEmbedded"`
+	WebUISource     string `json:"webUISource"`
 }
 
 // ErrorResponse is the JSON body returned for API errors, including 404s for
@@ -129,6 +149,10 @@ func IsAPIPath(rawPath string) bool {
 type handler struct {
 	operations    *operations.Service
 	version       string
+	webuiVersion  string
+	revision      string
+	commit        string
+	buildTime     string
 	webUIEmbedded bool
 	webUISource   string
 	now           func() time.Time
@@ -138,6 +162,8 @@ type handler struct {
 	interfaces    InterfaceService
 	subscriptions SubscriptionService
 	nodes         NodeService
+	monitor       *monitor.Service
+	quality       *quality.Service
 }
 
 func newHandler(cfg Config) *handler {
@@ -152,6 +178,10 @@ func newHandler(cfg Config) *handler {
 	}
 	h := &handler{
 		version:       cfg.Version,
+		webuiVersion:  cfg.WebUIVersion,
+		revision:      cfg.Revision,
+		commit:        cfg.Commit,
+		buildTime:     cfg.BuildTime,
 		webUIEmbedded: cfg.WebUIEmbedded,
 		webUISource:   cfg.WebUISource,
 		now:           cfg.Now,
@@ -160,6 +190,8 @@ func newHandler(cfg Config) *handler {
 		interfaces:    cfg.Interfaces,
 		subscriptions: cfg.Subscriptions,
 		nodes:         cfg.Nodes,
+		monitor:       cfg.Monitor,
+		quality:       cfg.Quality,
 		operations:    cfg.Operations,
 	}
 	if h.releases == nil {
@@ -190,6 +222,12 @@ func Mount(r chi.Router, cfg Config) {
 		api.Post("/v1/core/activate", h.activation)
 		api.Post("/v1/nodes/{id}/exit", h.probeExit)
 		api.Get("/v1/metrics", h.metrics)
+		api.Get("/v1/dashboard", h.handleDashboard)
+		api.Get("/v1/system/status", h.handleSystemStatus)
+		api.Get("/v1/node-tests", h.handleListNodeTests)
+		api.Post("/v1/node-tests", h.handleStartNodeTest)
+		api.Get("/v1/node-tests/{id}", h.handleGetNodeTest)
+		api.Post("/v1/node-tests/{id}/cancel", h.handleCancelNodeTest)
 		api.Get("/v1/system/info", h.handleSystemInfo)
 		api.Get("/v1/core/releases/resolve", h.handleCoreReleaseResolve)
 		api.Get("/v1/core/downloads", h.handleListCoreDownloads)
@@ -224,6 +262,7 @@ func Mount(r chi.Router, cfg Config) {
 		api.Get("/v1/nodes/{id}", h.handleGetNode)
 		api.Delete("/v1/nodes/{id}", h.handleDeleteNode)
 		api.Post("/v1/nodes/{id}/delay", h.handleTestNodeDelay)
+		api.Post("/v1/nodes/{id}/speedtest", h.handleSpeedtestNode)
 	})
 }
 
@@ -256,13 +295,17 @@ func (h *handler) handleHealth(w http.ResponseWriter, _ *http.Request) {
 
 func (h *handler) handleSystemInfo(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, SystemInfoResponse{
-		Name:          Name,
-		Version:       h.version,
-		GoVersion:     runtime.Version(),
-		OS:            runtime.GOOS,
-		Arch:          runtime.GOARCH,
-		WebUIEmbedded: h.webUIEmbedded,
-		WebUISource:   h.webUISource,
+		Name:            Name,
+		Version:         h.version,
+		PackageRevision: h.revision,
+		WebUIVersion:    h.webuiVersion,
+		Commit:          h.commit,
+		BuildTime:       h.buildTime,
+		GoVersion:       runtime.Version(),
+		OS:              runtime.GOOS,
+		Arch:            runtime.GOARCH,
+		WebUIEmbedded:   h.webUIEmbedded,
+		WebUISource:     h.webUISource,
 	})
 }
 
@@ -408,9 +451,16 @@ func (h *handler) writeResolveError(w http.ResponseWriter, r *http.Request, err 
 // responses carry the Allow header required by RFC 9110.
 func allowedMethods(path string) string {
 	switch path {
-	case "/api/v1/health", "/api/v1/system/info", "/api/v1/core/releases/resolve", "/api/v1/core/artifacts", "/api/v1/core/runtime":
+	case "/api/v1/health", "/api/v1/system/info", "/api/v1/system/status", "/api/v1/dashboard", "/api/v1/metrics",
+		"/api/v1/core/releases/resolve", "/api/v1/core/artifacts", "/api/v1/core/runtime":
 		return http.MethodGet
+	case "/api/v1/node-tests":
+		return http.MethodGet + ", " + http.MethodPost
+	case "/api/v1/operations":
+		return http.MethodGet + ", " + http.MethodPut
 	case "/api/v1/core/runtime/prepare":
+		return http.MethodPost
+	case "/api/v1/core/activate":
 		return http.MethodPost
 	case "/api/v1/core/downloads":
 		return http.MethodGet + ", " + http.MethodPost
@@ -465,13 +515,24 @@ func allowedMethods(path string) string {
 	}
 	if rest, ok := strings.CutPrefix(path, "/api/v1/nodes/"); ok && rest != "" {
 		if id, action, isAction := strings.Cut(rest, "/"); isAction {
-			if action == "delay" && id != "" && !strings.Contains(id, "/") {
+			if (action == "delay" || action == "exit" || action == "speedtest") && id != "" && !strings.Contains(id, "/") {
 				return http.MethodPost
 			}
 			return ""
 		}
 		if !strings.Contains(rest, "/") {
 			return http.MethodGet + ", " + http.MethodDelete
+		}
+	}
+	if rest, ok := strings.CutPrefix(path, "/api/v1/node-tests/"); ok && rest != "" {
+		if id, action, isAction := strings.Cut(rest, "/"); isAction {
+			if action == "cancel" && id != "" && !strings.Contains(id, "/") {
+				return http.MethodPost
+			}
+			return ""
+		}
+		if !strings.Contains(rest, "/") {
+			return http.MethodGet
 		}
 	}
 	return ""

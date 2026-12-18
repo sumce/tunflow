@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // InitAccess provisions two independent machine-generated passwords. Only the
@@ -33,7 +34,14 @@ func InitAccess(dir string) (func(http.Handler) http.Handler, error) {
 		}
 		info, err = os.Lstat(path)
 	}
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 1024 {
+	// Windows does not expose POSIX group/other permission bits through
+	// os.FileMode; the ACL inherited from the data directory is the boundary
+	// there. OpenWrt and other Unix builds keep the strict 0600 check.
+	permissionsUnsafe := false
+	if err == nil && runtime.GOOS != "windows" {
+		permissionsUnsafe = info.Mode().Perm()&0077 != 0
+	}
+	if err != nil || !info.Mode().IsRegular() || permissionsUnsafe || info.Size() > 1024 {
 		return nil, errors.New("invalid access.json or file permissions")
 	}
 	data, err := os.ReadFile(path)

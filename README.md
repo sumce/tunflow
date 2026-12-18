@@ -18,7 +18,7 @@
   <a href="LICENSE">MIT</a>
 </p>
 
-> **0.1.0-alpha.2 开发版 · r12**　`/topology` 已支持真实接口、节点和策略应用。在 OpenWrt QEMU 上验证了[多接口转发](docs/spikes/005-canvas.md)和[多入口共用出口、策略回滚与入口分流](docs/spikes/006-canvas-paths.md)。
+> **0.1.0-alpha.2 开发版 · r13**　新增真实仪表盘、后台节点延迟/下载测速任务、完整构建版本信息和显式自动布局。`/topology` 继续支持真实接口、节点和策略应用；此前在 OpenWrt QEMU 上验证了[多接口转发](docs/spikes/005-canvas.md)和[多入口共用出口、策略回滚与入口分流](docs/spikes/006-canvas-paths.md)。
 
 > **试用前请阅读[入口离线保护](docs/operations.md#原生接口离线时阻断)。** 核心切换会重建 TUN。入口若缺少明确阻断，外部路由可能继续查找主表。已完成[双架构安装和升级回退测试](docs/spikes/009-operations.md#r11-安装包验收)。高频短连接仍观察到[快速重连超时](docs/spikes/009-operations.md#同一源端口快速重连)。
 
@@ -50,6 +50,7 @@ flowchart TD
 | 画布 | 右键与触屏菜单、直角连线、撤销、子图、模板、集合、属性编辑、优先级、草稿、校验、应用与失败恢复 |
 | 流量范围 | 原生接口只处理 OpenWrt 送入的流量。旧单来源 IPv4 TCP 与手动 SOCKS5 保持原范围 |
 | 订阅与节点 | 多个 HTTPS 订阅或本地 YAML，仅读取顶层 `proxies`。支持手动或按来源定时刷新、失败退避和保留旧节点、跨订阅去重、来源筛选和 Mihomo 延迟检测 |
+| 仪表盘与质量 | 真实上传/下载速率、今日/累计流量（低频持久化）、连接数、接口卡片、CPU/内存/uptime、Mihomo/netifd 状态和可操作事件；后台串行节点延迟/下载测速，支持进度、取消、失败原因、历史与排序。下载测速需显式触发，单节点上限 4 MiB、15 秒 |
 | 内核与诊断 | 校验、激活、回退、可选自动更新，出口 IP 与地区探测，接口收发曲线、连接和当前命中统计。见[运维指南](docs/operations.md) |
 | 出口 | 节点、手选或自动调度组、多跳代理链、直连、阻断。沿用原路需要[在 OpenWrt 入口排除](docs/canvas.md#沿用-openwrt-原路) |
 | 依赖 | 目的 GeoIP 需要管理员提供地区网段文件。共享引擎共用 DNS，独立 DNS 使用独立引擎，LAN 引流由 OpenWrt 管理 |

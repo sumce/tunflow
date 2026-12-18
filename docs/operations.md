@@ -1,6 +1,6 @@
 # 运行管理与恢复
 
-适用于 0.1.0-alpha.2 r12。先查看[安装与服务管理](../openwrt/README.md)。使用原生模式时，由 OpenWrt 决定哪些来源进入 TUN，TunFlow 不设置系统默认路由。
+适用于 0.1.0-alpha.2 r13。先查看[安装与服务管理](../openwrt/README.md)。使用原生模式时，由 OpenWrt 决定哪些来源进入 TUN，TunFlow 不设置系统默认路由。
 
 ## 登录
 
@@ -13,6 +13,14 @@ ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 root@router.example.invalid
 ```
 
 Basic 认证本身不加密，使用 SSH 隧道。浏览器可能缓存凭据，切换角色可使用独立浏览器会话。首次启动生成两组独立口令，文件模式为 0600。轮换时停止服务、私密备份并移走该文件，再启动生成新口令。无效文件或组、其他用户可读时拒绝启动。独立开发命令不带 `-auth` 时只供本机调试。
+
+## R13 仪表盘与节点质量
+
+- 「概览」通过 `GET /api/v1/dashboard` 读取真实 TUN 计数、连接快照、接口状态、节点最新检测结果和事件。1m/5m 使用本次运行内按约 2 秒采样的明细，1h/24h 使用内存按分钟聚合；曲线在 Controller 重启后重新积累并标记覆盖范围。今日与累计流量按实际采样间隔把字节增量低频（约 30 秒）写入现有 settings 表，重启后恢复（最多丢失最近约 30 秒聚合增量）；今日在控制器本地日期跨日时归零。不会把缺失的速率、CPU 或内存渲染成 0。
+- `GET /api/v1/system/status` 在 OpenWrt 从 `/proc` 读取 CPU、内存、uptime 与负载，并报告 Controller 内存/运行时长、Mihomo 运行状态以及只读 ubus 探测的 netifd 协议加载状态。非 Linux 开发机或 ubus 不存在时对应字段明确不可用。
+- 节点卡支持手动触发真实延迟检测（固定 gstatic HTTPS，经临时独立 Mihomo）与真实下载测速（默认 `https://speed.cloudflare.com/__down?bytes=4194304`，经同一节点的临时认证回环 mixed 代理）。下载测速每任务最多读取 4 MiB、总超时 15 秒，计入实际读取的 body 字节并计算 bytes/s；它不会修改运行中接口或策略。默认不自动、不周期性测速；批量测速前显示节点数和最大流量并需确认。
+- 后台任务由单个 worker 串行执行，`POST /api/v1/node-tests` 或 `POST /api/v1/nodes/{id}/speedtest` 返回 `202` 与任务（已有同节点同类型活动任务时返回 `200` 和原任务）；`GET /api/v1/node-tests` / `{id}` 查看进度和历史，`POST /api/v1/node-tests/{id}/cancel` 取消。最近 200 条终态记录保存在 settings，重启时将未完成任务标为 `interrupted`。测速会消耗代理流量，取消、失败原因码和最近检测时间均在界面显示。
+- R13 版本由构建统一注入：`Settings` 显示完整 TunFlow 版本、包修订号、WebUI/Controller 版本、Git Commit、构建时间、架构、OS/内核、Mihomo 与 netifd 状态；`GET /api/v1/system/info` 提供同一来源的机器可读元数据。
 
 ## 更新与版本管理
 
@@ -50,7 +58,7 @@ Basic 认证本身不加密，使用 SSH 隧道。浏览器可能缓存凭据，
 
 ```sh
 apk update
-apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r12.apk
+apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r13.apk
 /etc/init.d/tunflow restart
 apk list --installed tunflow
 sha256sum /proc/$(pidof tunflow)/exe /usr/bin/tunflow

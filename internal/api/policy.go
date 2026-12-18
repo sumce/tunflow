@@ -93,6 +93,26 @@ func (h *handler) handlePolicy(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/apply") && h.monitor != nil {
+			name := id
+			if h.interfaces != nil {
+				if item, ok, lookupErr := h.interfaces.Get(r.Context(), id); lookupErr == nil && ok {
+					name = item.Name
+				}
+			}
+			code := "apply_failed"
+			switch {
+			case errors.Is(err, iface.ErrStalePolicy):
+				code = "stale_policy"
+			case errors.Is(err, iface.ErrInvalidPolicy):
+				code = "invalid_policy"
+			case errors.Is(err, iface.ErrApplyFailed):
+				code = "restored"
+			case errors.Is(err, iface.ErrRollbackFailed):
+				code = "rollback_failed"
+			}
+			h.monitor.AddEvent(h.now(), "policy_apply_failed", "error", "interface", id, name, code)
+		}
 		writeInterfaceError(w, err)
 		return
 	}

@@ -20,7 +20,9 @@ import (
 
 	"github.com/sumce/tunflow/internal/api"
 	"github.com/sumce/tunflow/internal/core"
+	"github.com/sumce/tunflow/internal/monitor"
 	"github.com/sumce/tunflow/internal/operations"
+	"github.com/sumce/tunflow/internal/quality"
 	"github.com/sumce/tunflow/internal/webui"
 )
 
@@ -29,7 +31,12 @@ type Options struct {
 	Operations *operations.Service
 	// Version is the controller version reported by the API. An empty value
 	// falls back to api.DefaultVersion.
-	Version string
+	Version      string
+	WebUIVersion string
+	Revision     string
+	Commit       string
+	BuildTime    string
+	StartedAt    time.Time
 
 	// Logger receives request and error logs. It defaults to slog.Default().
 	Logger *slog.Logger
@@ -61,6 +68,8 @@ type Options struct {
 	// Subscriptions and Nodes serve the subscription/node catalog endpoints.
 	Subscriptions api.SubscriptionService
 	Nodes         api.NodeService
+	Monitor       *monitor.Service
+	Quality       *quality.Service
 }
 
 // Server is the composed HTTP handler for the TunFlow controller.
@@ -98,6 +107,10 @@ func New(opts Options) (*Server, error) {
 
 	api.Mount(r, api.Config{
 		Version:       opts.Version,
+		WebUIVersion:  opts.WebUIVersion,
+		Revision:      opts.Revision,
+		Commit:        opts.Commit,
+		BuildTime:     opts.BuildTime,
 		WebUIEmbedded: opts.WebUIEmbedded,
 		WebUISource:   string(ui.Source()),
 		Releases:      opts.Releases,
@@ -105,6 +118,8 @@ func New(opts Options) (*Server, error) {
 		Interfaces:    opts.Interfaces,
 		Subscriptions: opts.Subscriptions,
 		Nodes:         opts.Nodes,
+		Monitor:       opts.Monitor,
+		Quality:       opts.Quality,
 		Operations:    opts.Operations,
 	})
 

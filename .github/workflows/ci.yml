@@ -128,12 +128,19 @@ jobs:
           ls -la web/dist
 
       - name: Build single binary with embedded WebUI
-        run: CGO_ENABLED=0 go build -tags embedweb -o bin/tunflow ./cmd/tunflow
+        run: |
+          version=$(sed -n 's/^TUNFLOW_VERSION:=//p' openwrt/Makefile)
+          webui_version=$(sed -n 's/^TUNFLOW_WEBUI_VERSION:=//p' openwrt/Makefile)
+          revision=$(sed -n 's/^TUNFLOW_PACKAGE_REVISION:=//p' openwrt/Makefile)
+          build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          CGO_ENABLED=0 go build -trimpath -buildvcs=false -tags embedweb -o bin/tunflow -ldflags "-X main.version=${version} -X main.webuiVersion=${webui_version} -X main.packageRevision=${revision} -X main.commit=${GITHUB_SHA::12} -X main.buildTime=${build_time}" ./cmd/tunflow
 
       - name: Verify binary
         run: |
           test -x bin/tunflow
           file bin/tunflow
+          version=$(sed -n 's/^TUNFLOW_VERSION:=//p' openwrt/Makefile)
+          ./bin/tunflow -h 2>&1 | grep -F "TunFlow controller ${version}"
 
       # Zip artifacts do not preserve the executable bit; run `chmod +x` on the
       # downloaded file if it is executed directly.

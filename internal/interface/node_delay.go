@@ -224,6 +224,11 @@ func writeDelayConfig(spec DelaySpec, node subscription.Node) error {
 		config["bind-address"] = "127.0.0.1"
 		config["authentication"] = []string{"probe:" + spec.Secret}
 	}
+	if spec.MixedProxyPort > 0 {
+		config["mixed-port"] = spec.MixedProxyPort
+		config["bind-address"] = "127.0.0.1"
+		config["authentication"] = []string{"probe:" + spec.Secret}
+	}
 	encoded, err := yaml.Marshal(config)
 	if err != nil {
 		return fmt.Errorf("%w: encode probe config: %v", subscription.ErrDelayFailed, err)

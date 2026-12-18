@@ -99,6 +99,13 @@ func (m *Manager) probePath(ctx context.Context, binary, scope string, p routing
 	}
 	_, err = m.runProbe(ctx, binary, true, func(spec *DelaySpec) error {
 		spec.ProxyName = names[target]
+		for _, group := range b.observations {
+			if group.mode != "select" {
+				for name := range group.members {
+					spec.HealthMembers = append(spec.HealthMembers, name)
+				}
+			}
+		}
 		data, err := yaml.Marshal(map[string]any{
 			"mode": "rule", "log-level": "silent", "ipv6": false, "allow-lan": false,
 			"external-controller": fmt.Sprintf("127.0.0.1:%d", spec.ControlPort), "secret": spec.Secret,

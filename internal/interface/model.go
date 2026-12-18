@@ -191,6 +191,8 @@ type DelaySpec struct {
 	ProxyGroup  string
 	// Preflight permits a second independent target during an exit change.
 	Preflight bool
+	// The isolated engine checks automatic group members asynchronously.
+	HealthMembers []string
 }
 
 // Backend owns the platform-specific Mihomo process, TUN device and policy

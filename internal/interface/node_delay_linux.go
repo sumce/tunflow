@@ -115,29 +115,46 @@ func requestDelay(ctx context.Context, client *http.Client, baseURL string, spec
 }
 
 func waitForAdapter(ctx context.Context, client *http.Client, baseURL string, spec DelaySpec) error {
-	ready, cancel := context.WithTimeout(ctx, 3*time.Second)
+	// A group may initially select its first member even if it is down.
+	// Let the isolated engine sample automatic members before using the
+	// selected path. Always require the subsequent end-to-end delay probe.
+	ready, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	ticker := time.NewTicker(80 * time.Millisecond)
+	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
+	registered := false
 	for {
-		req, err := http.NewRequestWithContext(ready, http.MethodGet, baseURL+"/proxies/"+url.PathEscape(spec.ProxyName), nil)
+		req, err := http.NewRequestWithContext(ready, http.MethodGet, baseURL+"/proxies", nil)
 		if err != nil {
 			return ErrProbeUnavailable
 		}
 		req.Header.Set("Authorization", "Bearer "+spec.Secret)
 		resp, err := client.Do(req)
-		if err != nil {
-			return ErrProbeUnavailable
-		}
-		resp.Body.Close()
-		if resp.StatusCode == http.StatusOK {
-			return nil
-		}
-		if resp.StatusCode != http.StatusNotFound {
-			return ErrProbeUnavailable
+		if err == nil {
+			proxies, decodeErr := readAdapters(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK && decodeErr == nil {
+				_, registered = proxies[spec.ProxyName]
+				sampled := registered
+				for _, name := range spec.HealthMembers {
+					if len(proxies[name].History) == 0 {
+						sampled = false
+						break
+					}
+				}
+				if sampled {
+					return nil
+				}
+			} else if resp.StatusCode != http.StatusNotFound {
+				return ErrProbeUnavailable
+			}
 		}
 		select {
 		case <-ready.Done():
+			// Slow checks should not consume the rest of the probe budget.
+			if registered && ctx.Err() == nil {
+				return nil
+			}
 			return ErrProbeUnavailable
 		case <-ticker.C:
 		}

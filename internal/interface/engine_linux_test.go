@@ -405,3 +405,31 @@ func TestRemovePolicyDoesNotDeleteRouteViaUnownedSameNameTUN(t *testing.T) {
 		t.Fatal("RemovePolicy deleted a route via a non-owned same-name TUN")
 	}
 }
+
+func TestPreflightWaitsForGroupHealthBeforeProbing(t *testing.T) {
+	var mu sync.Mutex
+	count := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		count++
+		switch count {
+		case 1:
+			_, _ = w.Write([]byte(`{"proxies":{}}`))
+		case 2:
+			_, _ = w.Write([]byte(`{"proxies":{"auto":{"now":"a"},"a":{"history":[]},"b":{"history":[{"delay":10}]}}}`))
+		default:
+			_, _ = w.Write([]byte(`{"proxies":{"auto":{"now":"b"},"a":{"alive":false,"history":[{"delay":0}]},"b":{"history":[{"delay":10}]}}}`))
+		}
+	}))
+	defer server.Close()
+	spec := DelaySpec{ProxyName: "auto", Preflight: true, HealthMembers: []string{"a", "b"}}
+	if err := waitForAdapter(context.Background(), server.Client(), server.URL, spec); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if count != 3 {
+		t.Fatalf("expected registry and member observations, got %d checks", count)
+	}
+}

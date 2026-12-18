@@ -55,6 +55,20 @@ func (m *Manager) publishedGroups(ctx context.Context, id string) ([]PublishedGr
 	return groups, rows.Err()
 }
 
+type adapterState struct {
+	Now     string     `json:"now"`
+	Alive   bool       `json:"alive"`
+	History []struct{} `json:"history"`
+}
+
+func readAdapters(body io.Reader) (map[string]adapterState, error) {
+	var data struct {
+		Proxies map[string]adapterState `json:"proxies"`
+	}
+	err := json.NewDecoder(io.LimitReader(body, 4<<20)).Decode(&data)
+	return data.Proxies, err
+}
+
 // Only project known names back to IDs. Do not expose the controller
 // response, URLs, credentials or active connections to the browser.
 func (m *Manager) groupStatus(ctx context.Context, id string, p routing.Policy) []GroupStatus {
@@ -78,21 +92,13 @@ func (m *Manager) groupStatus(ctx context.Context, id string, p routing.Policy) 
 		return nil
 	}
 	defer res.Body.Close()
-	var data struct {
-		Proxies map[string]struct {
-			Now     string `json:"now"`
-			Alive   bool   `json:"alive"`
-			History []struct {
-				Delay int `json:"delay"`
-			} `json:"history"`
-		} `json:"proxies"`
-	}
-	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&data) != nil {
+	proxies, err := readAdapters(res.Body)
+	if res.StatusCode != 200 || err != nil {
 		return nil
 	}
 	var states []GroupStatus
 	for _, binding := range b.observations {
-		group, ok := data.Proxies[binding.name]
+		group, ok := proxies[binding.name]
 		if !ok {
 			continue
 		}
@@ -101,7 +107,7 @@ func (m *Manager) groupStatus(ctx context.Context, id string, p routing.Policy) 
 			state.Current = binding.members[group.Now]
 		}
 		for name, member := range binding.members {
-			proxy, found := data.Proxies[name]
+			proxy, found := proxies[name]
 			if found && (len(proxy.History) > 0 || !proxy.Alive) {
 				state.Availability[member] = proxy.Alive
 			}

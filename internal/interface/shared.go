@@ -28,6 +28,20 @@ type nativeListener struct {
 	Geo                          geoSnapshot
 }
 
+// Mihomo installs an oif-only IPv6 rule even with auto-route off. Its
+// default table 2022 collides as soon as a second IPv6 TUN starts.
+func (l nativeListener) ipv6Table() int {
+	prefix, err := netip.ParsePrefix(l.Address)
+	if err != nil || !prefix.Addr().Is4() {
+		return 0
+	}
+	ip := prefix.Addr().As4()
+	if ip[0] != 198 || ip[1] < 18 || ip[1] > 19 || prefix.Bits() != 30 || ip[3]%4 != 1 {
+		return 0
+	}
+	return 930000 + int(ip[1]-18)*16384 + int(ip[2])*64 + int(ip[3])/4
+}
+
 func listenerFor(item Interface, p PolicyDocument) nativeListener {
 	l := nativeListener{ID: item.ID, Device: item.Device, Logical: p.LogicalName,
 		Address: fmt.Sprintf("198.%d.%d.%d/30", 18+p.Slot/16384, (p.Slot/64)%256, (p.Slot%64)*4+1)}
@@ -119,9 +133,10 @@ func (m *Manager) engineConfig(ctx context.Context, e *sharedEngine, set listene
 		if l.Policy.IPv6 {
 			ipv6 = true
 			addr, err := netip.ParsePrefix(l.Address)
-			if err != nil {
+			if err != nil || l.ipv6Table() == 0 {
 				return nil, ErrInvalidPolicy
 			}
+			inbound[len(inbound)-1]["iproute2-table-index"] = l.ipv6Table()
 			ip := addr.Addr().As4()
 			inbound[len(inbound)-1]["inet6-address"] = []string{fmt.Sprintf("fd72:756e:%x:%x::1/126", ip[1], int(ip[2])*256+int(ip[3]))}
 		}

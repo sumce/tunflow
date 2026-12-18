@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { AlertTriangle, Gauge, LoaderCircle, RefreshCw, Search, Trash2, Waypoints } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { NodeForm } from '../components/nodes/NodeForm'
@@ -257,6 +258,7 @@ export function NodesPage() {
           </Button>
         }
       />
+      <Link className="focus-ring inline-flex text-sm font-medium text-accent hover:underline" to="/diagnostics">{t('canvas.probeTitle')} →</Link>
 
       {error ? (
         <Panel role="alert" className="border-danger/40 bg-danger-soft/30 p-4 text-sm text-danger">

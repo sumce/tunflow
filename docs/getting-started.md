@@ -16,29 +16,29 @@
 - **一个来源 IPv4 地址的 TCP 流量**进入所选出口（订阅/手动节点，或手动 SOCKS5）。
 - Mihomo 使用 TUN 模式，保持 `auto-route: false`。TunFlow 为本次试用维护自有策略路由、nftables 标记和最小 firewall4 放行规则。
 - DNS 沿用原路径；UDP 与 IPv6 不接管。因此浏览器使用 QUIC/UDP、或站点走 IPv6 时，流量可能不经过代理；这是当前已知边界。
-- 不支持多接口、代理组、链式代理、复杂调度、认证、LuCI、真实拓扑和流量监控。
-- 管理 API 没有认证，Controller 默认只监听 `127.0.0.1:8080`。**不要**把它改成 `0.0.0.0` 或直接暴露到 LAN/WAN。通过 SSH 本地端口转发访问 WebUI。
+- 多接口、代理组、链式代理、集合和协议选项见[原生画布](canvas.md)。
+- OpenWrt 包默认启用登录。在路由器 SSH 终端读取 `/srv/tunflow/access.json` 中的 admin 或 viewer 密码。管理地址只监听回环。
 
 ## 1. 安装或升级 OpenWrt APK
 
 在 [OpenWrt APK 构建记录](https://github.com/sumce/tunflow/actions/workflows/openwrt-apk.yml) 中选择对应版本的成功构建，下载并解压 `tunflow-openwrt-x86_64-apk`，得到 `.apk` 和 `sha256sums`。以下以 r6 为例。在管理电脑上将 `router.example.invalid` 替换为实际管理地址，上传文件并登录路由器。
 
 ```sh
-scp tunflow-0.1.0_alpha2-r6.apk root@router.example.invalid:/tmp/
+scp tunflow-0.1.0_alpha2-r10.apk root@router.example.invalid:/tmp/
 ssh root@router.example.invalid
 ```
 
 在路由器上计算包的 SHA-256，与构建产物中 `sha256sums` 的对应行核对。
 
 ```sh
-sha256sum /tmp/tunflow-0.1.0_alpha2-r6.apk
+sha256sum /tmp/tunflow-0.1.0_alpha2-r10.apk
 ```
 
 仅在确认构建来源可信且摘要相同后安装。`--allow-untrusted` 允许安装此体验包，摘要检查不能代替来源验证。
 
 ```sh
 apk update
-apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r6.apk
+apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r10.apk
 ```
 
 软件包从 OpenWrt 软件源解析 `kmod-tun`、`ip-full`、`firewall4` 和 `ca-bundle`。Mihomo 内核由 TunFlow 在 WebUI 中下载和校验。
@@ -47,7 +47,7 @@ apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r6.apk
 
 ```sh
 pgrep -a tunflow
-curl http://127.0.0.1:8080/api/v1/health
+curl -u viewer http://127.0.0.1:8080/api/v1/health
 logread -e tunflow | tail -n 20
 ```
 
@@ -69,8 +69,8 @@ logread -e tunflow | tail -n 20
 
 ```sh
 sha256sum /proc/$(pidof tunflow)/exe /usr/bin/tunflow
-curl http://127.0.0.1:8080/api/v1/system/info
-curl http://127.0.0.1:8080/api/v1/core/runtime
+curl -u viewer http://127.0.0.1:8080/api/v1/system/info
+curl -u viewer http://127.0.0.1:8080/api/v1/core/runtime
 ```
 
 `system/info.version` 应为 `0.1.0-alpha.2`；`core/runtime` 会返回已准备内核和真实运行状态（`ready`、`version`、`running`、`runningInterfaces`）。
@@ -87,7 +87,7 @@ ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 root@router.example.invalid
 
 首次进入概览页会看到真实的第一使用引导：**准备内核 → 导入订阅 → 选择节点 → 创建虚拟接口 → 启动代理 → 验证连接**。每一步的状态都来自 Controller，不展示模拟数据。
 
-> 安全提醒：当前没有认证，SSH 隧道是推荐的访问方式；不要为了临时方便把 `8080` 暴露到 LAN 或 WAN。
+> 通过 SSH 隧道访问。请勿把 8080 暴露到 LAN 或 WAN。
 
 ## 3. 准备 Mihomo 内核
 
@@ -200,7 +200,7 @@ TunFlow 只解析顶层 `proxies`，不会导入 `rules`、`dns`、`tun`、`prox
 
   ```sh
   pgrep -a tunflow
-  curl http://127.0.0.1:8080/api/v1/core/runtime
+  curl -u viewer http://127.0.0.1:8080/api/v1/core/runtime
   ```
 
   然后重新打开接口页，确认状态为运行中并再次检测连接。

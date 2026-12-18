@@ -224,7 +224,7 @@ func TestDNSRequiresPrivateEngine(t *testing.T) {
 	l := nativeListener{ID: "one", Device: "tf1", Address: "198.18.0.5/30", Policy: n}
 	e := &sharedEngine{key: "one", port: 2345}
 	data, err := m.engineConfig(ctx, e, listeners{"one": l})
-	if err != nil || !bytes.Contains(data, []byte("192.0.2.53")) || !bytes.Contains(data, []byte("auto-route: false")) || !bytes.Contains(data, []byte("inet6-address")) {
+	if err != nil || !bytes.Contains(data, []byte("192.0.2.53")) || !bytes.Contains(data, []byte("auto-route: false")) || !bytes.Contains(data, []byte("inet6-address")) || !bytes.Contains(data, []byte("iproute2-table-index: 930001")) {
 		t.Fatalf("missing listener settings %v", err)
 	}
 	if _, err = m.sharedConfig(ctx, listeners{"one": l, "two": l}); !errors.Is(err, ErrInvalidPolicy) {

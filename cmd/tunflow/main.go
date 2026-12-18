@@ -24,6 +24,7 @@ import (
 
 	"github.com/sumce/tunflow/internal/core"
 	iface "github.com/sumce/tunflow/internal/interface"
+	"github.com/sumce/tunflow/internal/operations"
 	"github.com/sumce/tunflow/internal/server"
 	"github.com/sumce/tunflow/internal/storage"
 	"github.com/sumce/tunflow/internal/subscription"
@@ -78,6 +79,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 		fmt.Fprintf(flags.Output(), "TunFlow controller %s\n\nUsage:\n  tunflow [flags]\n\nFlags:\n", version)
 		flags.PrintDefaults()
 	}
+	auth := flags.Bool("auth", false, "require local admin or viewer credentials from data-dir/access.json")
 	listen := flags.String("listen", envOrDefault("TUNFLOW_LISTEN", defaultListen), "HTTP listen address (env TUNFLOW_LISTEN)")
 	webDir := flags.String("web-dir", envOrDefault("TUNFLOW_WEB_DIR", ""), "directory containing a built WebUI; overrides embedded assets (env TUNFLOW_WEB_DIR)")
 	dataDir := flags.String("data-dir", envOrDefault("TUNFLOW_DATA_DIR", defaultDataDir), "directory for the SQLite database and verified core archives (env TUNFLOW_DATA_DIR)")
@@ -99,6 +101,10 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 		return errors.New("-data-dir must not be empty")
 	}
 
+	host, _, splitErr := net.SplitHostPort(*listen)
+	if splitErr != nil || (!net.ParseIP(host).IsLoopback() && host != "localhost") {
+		return errors.New("management listener requires a loopback IP")
+	}
 	logger := slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
 	// Take the data directory lock before touching SQLite or any file below the
@@ -181,7 +187,12 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 		}
 	}()
 
+	ops, err := operations.New(ctx, store, subscriptionManager, interfaceManager, resolver, downloads)
+	if err != nil {
+		return err
+	}
 	app, err := server.New(server.Options{
+		Operations:    ops,
 		Version:       version,
 		Logger:        logger,
 		WebDir:        *webDir,
@@ -197,13 +208,23 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 		return err
 	}
 
+	handler := app.Handler()
+	if *auth {
+		protect, err := server.InitAccess(*dataDir)
+		if err != nil {
+			return err
+		}
+		handler = protect(handler)
+	}
 	ln, err := listenFunc("tcp", *listen)
 	if err != nil {
 		return fmt.Errorf("listen on %q: %w", *listen, err)
 	}
 
+	stopOps := ops.Start(ctx)
+	defer stopOps()
 	httpServer := &http.Server{
-		Handler:           app.Handler(),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		// ReadTimeout and WriteTimeout stay unset so long-lived streams
 		// (SSE/WebSocket) can be added later without being cut off. IdleTimeout

@@ -64,9 +64,9 @@ start_service() {
 
 	procd_open_instance
 	if [ -n "$runtime_dir" ]; then
-		procd_set_param command "$PROG" -listen "$listen" -data-dir "$data_dir" -runtime-dir "$runtime_dir"
+		procd_set_param command "$PROG" -auth -listen "$listen" -data-dir "$data_dir" -runtime-dir "$runtime_dir"
 	else
-		procd_set_param command "$PROG" -listen "$listen" -data-dir "$data_dir"
+		procd_set_param command "$PROG" -auth -listen "$listen" -data-dir "$data_dir"
 	fi
 	# APK post-upgrade calls start. Include the executable so procd also
 	# replaces the old process when its arguments and UCI are unchanged.

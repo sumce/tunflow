@@ -274,6 +274,8 @@ export function PolicyEditor({ item, items, library, choose, create, reload }: P
       ...next.rules.map((r) => r.id),
       ...targets(next),
       ...nextLayout.nodes,
+      'action:direct',
+      'action:reject',
       ...(nextLayout.frames ?? []).map((f) => f.id),
       ...(next.groups ?? []).flatMap((g) => [g.id, ...g.members]),
       ...(next.chains ?? []).flatMap((c) => [c.id, ...c.hops]),

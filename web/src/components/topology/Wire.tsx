@@ -1,8 +1,9 @@
 import { BaseEdge, type EdgeProps, type Edge, Position, getSmoothStepPath } from '@xyflow/react'
 import type { Point } from '../../lib/policy'
-import { pathThrough } from './editing'
+import { autoPath, pathThrough, type Obstacle } from './editing'
 
 type WireData = {
+  obstacles?: Obstacle[]
   points: Point[]
   move: (index: number, x: number, y: number) => void
   stop: () => void
@@ -22,10 +23,16 @@ export function Wire(props: EdgeProps<Edge<WireData>>) {
     selected,
   } = props
   const points = data?.points ?? []
-  const path =
-    points.length || (sourcePosition === Position.Right && targetPosition === Position.Left)
-      ? pathThrough({ x, y }, { x: targetX, y: targetY }, points)
-      : getSmoothStepPath({ ...props, borderRadius: 0 })[0]
+  const a = { x, y },
+    b = { x: targetX, y: targetY }
+  const route =
+    !points.length && sourcePosition === Position.Right && targetPosition === Position.Left
+      ? autoPath(a, b, props.source, props.target, data?.obstacles ?? [])
+      : undefined
+  const path = points.length
+    ? pathThrough(a, b, points)
+    : (route?.path ?? getSmoothStepPath({ ...props, borderRadius: 0 })[0])
+  const plus = route?.center ?? { x: (x + targetX) / 2, y: (y + targetY) / 2 }
   return (
     <>
       <BaseEdge path={path} markerEnd={markerEnd} style={style} interactionWidth={20} />
@@ -49,7 +56,7 @@ export function Wire(props: EdgeProps<Edge<WireData>>) {
       {selected && data?.insert && (
         <g
           className="tf-insert nopan"
-          transform={'translate(' + (x + targetX) / 2 + ' ' + (y + targetY) / 2 + ')'}
+          transform={'translate(' + plus.x + ' ' + plus.y + ')'}
           onClick={(e) => {
             e.stopPropagation()
             data.insert?.()

@@ -177,9 +177,18 @@ func replaceReferences(ctx context.Context, tx *sql.Tx, id string, p PolicyDocum
 	if p.Applied != nil {
 		ids = append(ids, p.Applied.References()...)
 	}
+	// Keep valid template references alive without preventing the repair of
+	// templates already missing a node from an older installation.
+	for _, tpl := range p.Layout.Templates {
+		for _, node := range tpl.Policy.References() {
+			if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO policy_nodes(interface_id,node_id) SELECT ?,id FROM nodes WHERE id=?", id, node); err != nil {
+				return err
+			}
+		}
+	}
 	slices.Sort(ids)
 	for _, node := range slices.Compact(ids) {
-		result, err := tx.ExecContext(ctx, `INSERT INTO policy_nodes(interface_id,node_id) SELECT ?,id FROM nodes WHERE id=?`, id, node)
+		result, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO policy_nodes(interface_id,node_id) SELECT ?,id FROM nodes WHERE id=?`, id, node)
 		if err != nil {
 			return err
 		}

@@ -193,6 +193,9 @@ type DelaySpec struct {
 	Preflight bool
 	// The isolated engine checks automatic group members asynchronously.
 	HealthMembers []string
+	// An explicit exit-address request runs inside the same isolated engine.
+	Exit     *Exit
+	ExitPort int
 }
 
 // Backend owns the platform-specific Mihomo process, TUN device and policy

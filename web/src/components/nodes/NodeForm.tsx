@@ -5,7 +5,7 @@ import { useI18n } from '../../i18n/useI18n'
 import type { CreateNodeInput } from '../../lib/nodes'
 import { Button } from '../ui/Button'
 
-type NodeProtocol = 'ss' | 'vmess' | 'vless' | 'trojan' | 'hysteria2' | 'tuic' | 'socks5' | 'http'
+type NodeProtocol = 'ss' | 'vmess' | 'vless' | 'trojan' | 'hysteria2' | 'tuic' | 'socks5' | 'http' | 'https'
 
 const PROTOCOLS: readonly NodeProtocol[] = [
   'ss',
@@ -16,6 +16,7 @@ const PROTOCOLS: readonly NodeProtocol[] = [
   'tuic',
   'socks5',
   'http',
+  'https',
 ]
 
 type FieldKey =
@@ -135,6 +136,12 @@ const PROTOCOL_FIELDS: Record<NodeProtocol, readonly FieldSpec[]> = {
     { key: 'password', labelKey: 'nodes.field.password', kind: 'password', autoComplete: 'new-password' },
     { key: 'tls', labelKey: 'nodes.field.tls', kind: 'checkbox' },
     { key: 'sni', labelKey: 'nodes.field.sni', kind: 'text', placeholder: 'example.invalid' },
+  ],
+  https: [
+    { key: 'username', labelKey: 'nodes.field.username', kind: 'text', autoComplete: 'off' },
+    { key: 'password', labelKey: 'nodes.field.password', kind: 'password', autoComplete: 'new-password' },
+    { key: 'sni', labelKey: 'nodes.field.sni', kind: 'text', placeholder: 'example.invalid' },
+    { key: 'skipCertVerify', labelKey: 'nodes.field.skipCertVerify', kind: 'checkbox' },
   ],
 }
 
@@ -286,9 +293,14 @@ export function NodeForm({ busy, submitting, onSubmit }: NodeFormProps) {
       }
       config = { ...config, ...extra }
     }
+    // Mihomo models an HTTPS proxy as the `http` protocol with TLS enabled.
+    // The form exposes it as a separate user-facing choice instead of asking
+    // users to know that implementation detail; force TLS after advanced JSON
+    // so a conflicting extra field cannot silently downgrade HTTPS to HTTP.
+    if (type === 'https') config = { ...config, tls: true }
 
     try {
-      await onSubmit({ name: trimmedName, type, server: trimmedServer, port: portNumber, config })
+      await onSubmit({ name: trimmedName, type: type === 'https' ? 'http' : type, server: trimmedServer, port: portNumber, config })
     } catch {
       // The page maps and displays Controller errors; keep the typed values.
     }

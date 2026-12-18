@@ -301,6 +301,10 @@ export function PolicyFlow({
   // node updates. Keep these transient dimensions out of the saved layout.
   const [measured, setMeasured] = useState(() => new Map<string, NonNullable<Block['measured']>>())
   const blocks: Block[] = []
+  // Deterministic fallback geometry for every rendered card. Saved positions
+  // normally win; the explicit Auto layout action deliberately uses this map
+  // for all cards so a manual layout is never overwritten without a click.
+  const autoPositions: Record<string, Point> = {}
   const edges: Edge[] = []
   const exits = new Map(library.map((n) => [n.id, n]))
   const [menu, showMenu] = useState<Menu>()
@@ -382,12 +386,7 @@ export function PolicyFlow({
     setMulti([])
   }
   const arrange = () => {
-    const actions = Object.keys(view.positions).filter(
-      (id) => id.startsWith('action:') && !used.includes(id),
-    )
-    const positions = Object.fromEntries(
-      actions.map((id, i) => [id, { x: mobile ? 292 : 606, y: mid + (ordered.length + 1 + i) * step }]),
-    )
+    const positions = { ...view.positions, ...autoPositions }
     layout({ ...view, positions, viewport: undefined, bends: {} })
     requestAnimationFrame(() => void flow?.fitView(fit))
   }
@@ -718,6 +717,7 @@ export function PolicyFlow({
     return g ? g.name + ' · ' + t(`canvas.${g.mode}`) : name(id)
   }
   function block(id: string, x: number, y: number, data: Content) {
+    autoPositions[id] = { x, y }
     blocks.push({
       id,
       type: 'block',
@@ -939,7 +939,13 @@ export function PolicyFlow({
     b.data.inspect = () => setMulti([f.id])
     if (!f.collapsed) {
       const anchor = blocks.find((x) => x.id === (f.input || f.items[0]))
-      if (anchor) b.position = { x: anchor.position.x, y: anchor.position.y - 132 }
+      if (anchor) {
+        b.position = { x: anchor.position.x, y: anchor.position.y - 132 }
+        autoPositions[f.id] = {
+          x: autoPositions[anchor.id]?.x ?? anchor.position.x,
+          y: (autoPositions[anchor.id]?.y ?? anchor.position.y) - 132,
+        }
+      }
     }
   })
   for (const b of blocks) if (hiddenBy.has(b.id)) b.hidden = true

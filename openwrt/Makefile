@@ -20,8 +20,15 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=tunflow
 PKG_VERSION:=0.1.0_alpha2
-PKG_RELEASE:=12
-TUNFLOW_VERSION:=0.1.0-alpha.2
+PKG_RELEASE:=13
+TUNFLOW_VERSION:=0.1.0-alpha.2-r13
+TUNFLOW_WEBUI_VERSION:=0.1.0-alpha.2-r13
+TUNFLOW_PACKAGE_REVISION:=r13
+# Recursive variables: these are expanded inside Build/Compile after the
+# package checkout is available. CI can override the timestamp for reproducible
+# builds without changing how an ordinary local package build is labelled.
+TUNFLOW_COMMIT?=$(shell git -C "$(PKG_BUILD_DIR)" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
+TUNFLOW_BUILT_AT?=$(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 PKG_LICENSE:=MIT
 PKG_LICENSE_FILES:=LICENSE
@@ -73,7 +80,7 @@ define Build/Compile
 	cd $(PKG_BUILD_DIR) && \
 		CGO_ENABLED=0 GOOS=linux GOARCH=$(TUNFLOW_GOARCH) \
 		$(TUNFLOW_GO) build -trimpath -buildvcs=false -tags embedweb \
-			-ldflags "-s -w -X main.version=$(TUNFLOW_VERSION)" \
+			-ldflags "-s -w -X main.version=$(TUNFLOW_VERSION) -X main.webuiVersion=$(TUNFLOW_WEBUI_VERSION) -X main.packageRevision=$(TUNFLOW_PACKAGE_REVISION) -X main.commit=$(TUNFLOW_COMMIT) -X main.buildTime=$(TUNFLOW_BUILT_AT)" \
 			-o tunflow ./cmd/tunflow
 endef
 

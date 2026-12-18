@@ -15,13 +15,14 @@
 
 - 仓库：<https://github.com/sumce/tunflow>
 - Go 模块：`github.com/sumce/tunflow`
-- 当前阶段为 **0.1.0-alpha.2 r12**，已实现原生多接口、画布 P1–P3、共享或独立引擎、策略组、代理链、可选 DNS 与协议、定时订阅和内核切换。运行边界见 [运维说明](docs/operations.md)。
+- 当前阶段为 **0.1.0-alpha.2 r13**，在 r12 原生多接口、画布 P1–P3、共享或独立引擎、策略组、代理链、可选 DNS 与协议、定时订阅和内核切换之上，新增真实仪表盘（短期内存曲线 + 低频持久化累计/今日用量）、后台节点延迟/下载测速任务（单 worker、历史持久化、进度/取消）、节点质量 UI、完整构建版本信息和显式自动布局。运行边界见 [运维说明](docs/operations.md)。
 - 订阅/节点：支持多个 HTTPS URL 或本地 YAML 订阅、手动刷新、失败保留上次有效节点、跨订阅自动去重并保留来源；提供手动节点、搜索/筛选、单节点真实 Mihomo 延迟检测；订阅原始 URL、凭据和节点协议配置不会通过 API/日志返回。
 - 旧版单来源接口支持 `socks5` 与 `node` 两种出口模式；运行中切换会先验证候选引擎和策略，再提交数据库，并用 `node_guards` 保护新旧节点不被并发订阅刷新删除。切换与回滚运行在独立于 HTTP 请求的 context 中；回滚失败会明确返回 `rollback_failed`。TUN、策略路由与 fw4 边界保持不变，仍只处理一个 IPv4 TCP 来源。
 - 接口诊断将内核进程、TUN、策略路由规则/表、nftables、firewall4、出口连通性和经出口的 HTTP 请求分开呈现；服务端检查通过不等于指定设备已完成真实验收。
 - OpenWrt 0.1.0-alpha.1 APK 已由负责人完成实际安装验收；alpha.2 包由 CI 从当前 checkout 的前后端源码构建，安装/升级/卸载回归仍以负责人设备验证为准。不要提前声称 alpha.2 已在真机通过。
 - OpenWrt 服务默认使用本机 Basic 认证和独立管理员、只读账号。命令行可选 -auth。保持回环与同源写保护，接口变更同步更新 api/openapi.yaml。
 - 画布已接入真实策略模型。修改前请核对 [交互规范](docs/canvas-interactions.md)、[引擎隔离](docs/adr/0006-ports-and-isolation.md)、[运维验证](docs/spikes/009-operations.md) 和 [接口地址上报](docs/spikes/010-native-addresses.md)。
+- R13 的测速默认只测单节点经真实代理的 HTTPS 下载，限制 4 MiB/15 秒且串行执行；不得把它描述成带宽聚合、整链吞吐或周期性自动大流量测速。仪表盘缺失的 CPU/内存/host 观测必须在 UI 显示不可用，不能以 0 代替。构建版本由 `openwrt/Makefile` 和 CI 的 ldflags 统一注入（`main.version/packageRevision/webuiVersion/commit/buildTime`）。
 
 ## 不可违背的约束
 
@@ -64,7 +65,8 @@ internal/network/         [规划] TUN、策略路由、nftables/fw4
 internal/orchestration/   [规划] 画布策略编排、Engine 调度和配置事务
 internal/routing/         [规划] 接口内规则校验与编译
 internal/subscription/    订阅解析/刷新、节点去重、来源与手动节点存储
-internal/monitor/         [规划] 监控与诊断
+internal/monitor/         仪表盘真实观测：内存流量聚合、低频用量持久化、host/系统状态与事件环
+internal/quality/         节点延迟/下载测速后台任务、串行 worker、进度/取消与有界持久化历史
 web/                      React + TypeScript + Vite WebUI；embed*.go 负责嵌入
 api/openapi.yaml          OpenAPI 契约；新增或修改 API 必须同步
 openwrt/                  OpenWrt x86_64 APK 包定义、procd/UCI 与卸载清理
@@ -80,7 +82,7 @@ gofmt -l cmd internal tests web
 go vet ./...
 go test ./...
 # 竞态检测（需要 CGO 工具链，在 Linux/CI/WSL 运行）
-go test -race ./internal/core ./internal/storage ./internal/api ./internal/server ./internal/subscription ./internal/interface
+go test -race ./internal/core ./internal/storage ./internal/api ./internal/server ./internal/subscription ./internal/interface ./internal/operations ./internal/routing ./internal/monitor ./internal/quality
 CGO_ENABLED=0 go build ./cmd/tunflow
 
 # WebUI

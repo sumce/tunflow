@@ -202,6 +202,10 @@ type DelaySpec struct {
 	// An explicit exit-address request runs inside the same isolated engine.
 	Exit     *Exit
 	ExitPort int
+	// MixedProxyPort configures a temporary authenticated HTTP/SOCKS proxy on
+	// loopback for an isolated speed measurement. It is never used by a running
+	// interface.
+	MixedProxyPort int
 }
 
 // Backend owns the platform-specific Mihomo process, TUN device and policy

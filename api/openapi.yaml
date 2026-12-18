@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: TunFlow API
-  version: 0.1.0-alpha.2
+  version: 0.1.0-alpha.2-r13
   summary: TunFlow Controller API
   description: |
     Packaged OpenWrt builds require Basic authentication over an SSH
@@ -197,6 +197,179 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SystemInfo"
+  /api/v1/system/status:
+    get:
+      tags:
+        - System
+      operationId: getSystemStatus
+      summary: Live host, Controller, Mihomo and netifd observations
+      description: |
+        Reads host CPU/memory/uptime from procfs on OpenWrt. Numeric fields are
+        omitted when unavailable (for example the first CPU delta or a non-Linux
+        development host). `netifd.probed` distinguishes a missing ubus from a
+        live netifd that has not loaded the optional tunflow protocol.
+      responses:
+        "200":
+          description: Current real observations
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemStatus"
+        "503":
+          description: Dashboard monitor is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/dashboard:
+    get:
+      tags:
+        - System
+      operationId: getDashboard
+      summary: Real-time dashboard snapshot with bounded traffic history
+      parameters:
+        - name: range
+          in: query
+          schema:
+            type: string
+            enum: [1m, 5m, 1h, 24h]
+            default: 1m
+        - name: interface
+          in: query
+          description: Interface ID shown in `if_` + 16 lowercase hex characters, or `all`.
+          schema:
+            type: string
+            default: all
+      responses:
+        "200":
+          description: Snapshot combines live rates, bounded history, interfaces, system and redacted events
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Dashboard"
+        "400":
+          description: Invalid range or interface filter
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Dashboard monitor is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/node-tests:
+    get:
+      tags: [Nodes]
+      operationId: listNodeTests
+      summary: List active and completed real node quality tasks
+      parameters:
+        - name: nodeId
+          in: query
+          schema: { type: string }
+        - name: kind
+          in: query
+          schema:
+            type: string
+            enum: [delay, speed]
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        "200":
+          description: Active tasks followed by persisted terminal history, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tasks]
+                properties:
+                  tasks:
+                    type: array
+                    items: { $ref: "#/components/schemas/QualityTask" }
+        "400": { description: Invalid filter }
+        "503": { description: Quality service unavailable }
+    post:
+      tags: [Nodes]
+      operationId: startNodeTest
+      summary: Queue a background delay or download speed test for one node
+      description: |
+        Requires admin same-origin write access. Exactly one task may be queued or
+        running for a node and kind; an existing active task is returned with 200.
+        A new task returns 202. Tasks execute serially in a bounded single worker
+        and never modify a running exit or policy. Download speed tests use one
+        fixed HTTPS target, at most 4 MiB per task.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [nodeId, kind]
+              properties:
+                nodeId: { type: string }
+                kind: { type: string, enum: [delay, speed] }
+      responses:
+        "200": { description: Existing active task, content: { application/json: { schema: { $ref: "#/components/schemas/QualityTask" } } } }
+        "202": { description: Queued new task, content: { application/json: { schema: { $ref: "#/components/schemas/QualityTask" } } } }
+        "400": { description: Invalid request }
+        "403": { description: Untrusted or read-only write }
+        "404": { description: Node not found }
+        "503": { description: Quality service unavailable }
+  /api/v1/node-tests/{id}:
+    get:
+      tags: [Nodes]
+      operationId: getNodeTest
+      summary: Read task progress or terminal result
+      parameters:
+        - $ref: "#/components/parameters/NodeTestId"
+      responses:
+        "200": { description: Task snapshot, content: { application/json: { schema: { $ref: "#/components/schemas/QualityTask" } } } }
+        "404": { description: Task not found }
+        "503": { description: Quality service unavailable }
+  /api/v1/node-tests/{id}/cancel:
+    post:
+      tags: [Nodes]
+      operationId: cancelNodeTest
+      summary: Cancel a queued or running node test
+      parameters:
+        - $ref: "#/components/parameters/NodeTestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
+      responses:
+        "200": { description: Task reached a terminal state, content: { application/json: { schema: { $ref: "#/components/schemas/QualityTask" } } } }
+        "400": { description: Body must be an empty JSON object }
+        "403": { description: Same-origin admin required }
+        "404": { description: Task not found }
+  /api/v1/nodes/{id}/speedtest:
+    post:
+      tags: [Nodes]
+      operationId: startNodeSpeedtest
+      summary: Queue a real HTTPS download speed test through one node
+      description: |
+        Convenience alias for POST /api/v1/node-tests with kind=speed. Uses an
+        isolated short-lived Mihomo process and an authenticated loopback proxy;
+        does not alter a running interface, TUN, policy or system route. The fixed
+        target is capped at 4 MiB and 15 seconds.
+      parameters:
+        - $ref: "#/components/parameters/NodeId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
+      responses:
+        "200": { description: Existing active task, content: { application/json: { schema: { $ref: "#/components/schemas/QualityTask" } } } }
+        "202": { description: Queued new task, content: { application/json: { schema: { $ref: "#/components/schemas/QualityTask" } } } }
+        "400": { description: Body must be an empty JSON object }
+        "403": { description: Same-origin admin required }
+        "404": { description: Node not found }
+        "503": { description: Quality service unavailable }
   /api/v1/core/releases/resolve:
     get:
       tags:
@@ -1522,6 +1695,14 @@ components:
       schema:
         type: string
         minLength: 1
+    NodeTestId:
+      name: id
+      in: path
+      required: true
+      description: Node quality task identifier
+      schema:
+        type: string
+        minLength: 1
   schemas:
     Schedules:
       type: object
@@ -1608,6 +1789,21 @@ components:
           type: string
           examples:
             - 0.1.0-dev
+        packageRevision:
+          type: string
+          description: OpenWrt package revision injected by the build
+          examples: [r13]
+        webUIVersion:
+          type: string
+          description: Version of the embedded or on-disk WebUI
+          examples: [0.1.0-alpha.2-r13]
+        commit:
+          type: string
+          description: Git commit injected by the build
+        buildTime:
+          type: string
+          format: date-time
+          description: Build timestamp injected by the build
         goVersion:
           type: string
           description: Go runtime version used to build the Controller
@@ -2548,6 +2744,185 @@ components:
         testedAt:
           type: string
           format: date-time
+    HostStatus:
+      type: object
+      additionalProperties: false
+      required: [available]
+      properties:
+        available: { type: boolean, description: At least one real host observation was readable }
+        hostname: { type: string }
+        osName: { type: string, description: Parsed PRETTY_NAME from /etc/os-release }
+        kernelVersion: { type: string }
+        arch: { type: string }
+        uptimeSeconds: { type: integer, minimum: 0 }
+        cpuPercent: { type: number, minimum: 0, maximum: 100, description: Omitted until a second CPU counter sample exists }
+        cpuCount: { type: integer, minimum: 1 }
+        memoryTotalBytes: { type: integer, minimum: 0 }
+        memoryUsedBytes: { type: integer, minimum: 0 }
+        memoryAvailableBytes: { type: integer, minimum: 0 }
+        memoryPercent: { type: number, minimum: 0, maximum: 100 }
+        load1: { type: number, minimum: 0 }
+    ControllerStatus:
+      type: object
+      additionalProperties: false
+      required: [startedAt, uptimeSeconds, goVersion, goroutines, allocBytes, sysBytes]
+      properties:
+        startedAt: { type: string, format: date-time }
+        uptimeSeconds: { type: integer, minimum: 0 }
+        goVersion: { type: string }
+        goroutines: { type: integer, minimum: 1 }
+        allocBytes: { type: integer, minimum: 0 }
+        sysBytes: { type: integer, minimum: 0 }
+    MihomoStatus:
+      type: object
+      additionalProperties: false
+      required: [available, ready, running, runningInterfaces]
+      properties:
+        available: { type: boolean }
+        ready: { type: boolean }
+        version: { type: string }
+        running: { type: boolean }
+        runningInterfaces: { type: integer, minimum: 0 }
+        runningVersion: { type: string }
+    NetifdStatus:
+      type: object
+      additionalProperties: false
+      required: [probed, loaded, compatibilityMode]
+      properties:
+        probed: { type: boolean, description: ubus netifd answered the read-only handler probe }
+        loaded: { type: boolean, description: The tunflow handler exists with no_task and string tunflow_id }
+        compatibilityMode: { type: boolean, description: netifd was reachable but the handler is not loaded }
+    SystemStatus:
+      type: object
+      additionalProperties: false
+      required: [collectedAt, host, controller, mihomo, netifd]
+      properties:
+        collectedAt: { type: string, format: date-time }
+        host: { $ref: "#/components/schemas/HostStatus" }
+        controller: { $ref: "#/components/schemas/ControllerStatus" }
+        mihomo: { $ref: "#/components/schemas/MihomoStatus" }
+        netifd: { $ref: "#/components/schemas/NetifdStatus" }
+    RatePoint:
+      type: object
+      additionalProperties: false
+      required: [at, uploadBytesPerSec, downloadBytesPerSec]
+      properties:
+        at: { type: integer, description: Epoch milliseconds of the sample or minute bucket }
+        uploadBytesPerSec: { type: number, minimum: 0 }
+        downloadBytesPerSec: { type: number, minimum: 0 }
+    TrafficCoverage:
+      type: object
+      additionalProperties: false
+      required: [partial]
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        partial: { type: boolean, description: True when collected history does not cover the whole requested range }
+    TrafficSeries:
+      type: object
+      additionalProperties: false
+      required: [interfaceId, range, points, coverage]
+      properties:
+        interfaceId: { type: string }
+        range: { type: string, enum: [1m, 5m, 1h, 24h] }
+        points:
+          type: array
+          items: { $ref: "#/components/schemas/RatePoint" }
+        coverage: { $ref: "#/components/schemas/TrafficCoverage" }
+    DashboardSummary:
+      type: object
+      additionalProperties: false
+      required: [uploadBytesPerSec, downloadBytesPerSec, todayUploadBytes, todayDownloadBytes, totalUploadBytes, totalDownloadBytes, connections, activeInterfaces, totalInterfaces, availableNodes, abnormalNodes, untestedNodes]
+      properties:
+        uploadBytesPerSec: { type: [number, "null"] }
+        downloadBytesPerSec: { type: [number, "null"] }
+        todayUploadBytes: { type: integer, minimum: 0 }
+        todayDownloadBytes: { type: integer, minimum: 0 }
+        totalUploadBytes: { type: integer, minimum: 0 }
+        totalDownloadBytes: { type: integer, minimum: 0 }
+        connections: { type: [integer, "null"], minimum: 0 }
+        activeInterfaces: { type: integer, minimum: 0 }
+        totalInterfaces: { type: integer, minimum: 0 }
+        availableNodes: { type: [integer, "null"], minimum: 0 }
+        abnormalNodes: { type: [integer, "null"], minimum: 0 }
+        untestedNodes: { type: [integer, "null"], minimum: 0 }
+    DashboardActivity:
+      type: object
+      additionalProperties: false
+      required: [open, tcp, udp, rules]
+      properties:
+        open: { type: integer, minimum: 0 }
+        tcp: { type: integer, minimum: 0 }
+        udp: { type: integer, minimum: 0 }
+        rules:
+          type: object
+          additionalProperties: { type: integer, minimum: 0 }
+    DashboardInterface:
+      allOf:
+        - $ref: "#/components/schemas/Interface"
+        - type: object
+          required: [uploadBytesPerSec, downloadBytesPerSec, connections]
+          properties:
+            uploadBytesPerSec: { type: [number, "null"] }
+            downloadBytesPerSec: { type: [number, "null"] }
+            connections:
+              anyOf:
+                - $ref: "#/components/schemas/DashboardActivity"
+                - type: "null"
+            uptimeSeconds: { type: integer, minimum: 0 }
+            runningSince: { type: string, format: date-time }
+            currentExit: { type: string }
+            currentExitId: { type: string }
+    DashboardEvent:
+      type: object
+      additionalProperties: false
+      required: [id, at, type, severity, targetKind]
+      properties:
+        id: { type: string }
+        at: { type: string, format: date-time }
+        type: { type: string, description: Stable event kind such as interface_error, subscription_error, policy_apply_failed or node_unreachable }
+        severity: { type: string, enum: [info, warning, error] }
+        targetKind: { type: string, enum: [interface, subscription, node, system] }
+        targetId: { type: string }
+        targetName: { type: string }
+        code: { type: string }
+    Dashboard:
+      type: object
+      additionalProperties: false
+      required: [generatedAt, range, summary, traffic, interfaces, system, events]
+      properties:
+        generatedAt: { type: string, format: date-time }
+        range: { type: string, enum: [1m, 5m, 1h, 24h] }
+        summary: { $ref: "#/components/schemas/DashboardSummary" }
+        traffic: { $ref: "#/components/schemas/TrafficSeries" }
+        interfaces:
+          type: array
+          items: { $ref: "#/components/schemas/DashboardInterface" }
+        system: { $ref: "#/components/schemas/SystemStatus" }
+        events:
+          type: array
+          items: { $ref: "#/components/schemas/DashboardEvent" }
+    QualityTask:
+      type: object
+      additionalProperties: false
+      required: [id, nodeId, kind, state, progressBytes, downloadBytesPerSecond, latencyMs, ttfbMs, elapsedMs, startedAt, finishedAt, createdAt, updatedAt, errorCode]
+      properties:
+        id: { type: string }
+        nodeId: { type: string }
+        kind: { type: string, enum: [delay, speed] }
+        state: { type: string, enum: [queued, running, succeeded, failed, canceled] }
+        progressBytes: { type: integer, minimum: 0 }
+        downloadBytesPerSecond: { type: integer, minimum: 0 }
+        latencyMs: { type: integer, minimum: 0 }
+        ttfbMs: { type: integer, minimum: 0 }
+        elapsedMs: { type: integer, minimum: 0 }
+        startedAt: { type: [string, "null"], format: date-time }
+        finishedAt: { type: [string, "null"], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        errorCode:
+          type: string
+          description: Stable redacted code; empty on success. Known values include interrupted, canceled, timeout, delay_timeout, delay_unavailable, delay_failed, speed_timeout, speed_unavailable, speed_failed, core_not_prepared and node_not_found.
     ErrorResponse:
       type: object
       additionalProperties: false

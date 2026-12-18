@@ -24,7 +24,9 @@ import (
 
 	"github.com/sumce/tunflow/internal/core"
 	iface "github.com/sumce/tunflow/internal/interface"
+	"github.com/sumce/tunflow/internal/monitor"
 	"github.com/sumce/tunflow/internal/operations"
+	"github.com/sumce/tunflow/internal/quality"
 	"github.com/sumce/tunflow/internal/server"
 	"github.com/sumce/tunflow/internal/storage"
 	"github.com/sumce/tunflow/internal/subscription"
@@ -37,11 +39,16 @@ const (
 	shutdownTimeout = 10 * time.Second
 )
 
-// version is the TunFlow controller version reported by the API. Override it at
-// build time with:
-//
-//	go build -ldflags "-X main.version=x.y.z" ./cmd/tunflow
-var version = "0.1.0-dev"
+// Build metadata is injected by the release and OpenWrt build jobs. Keeping the
+// controller, embedded WebUI and package revision on the same version string
+// lets the UI answer whether an upgrade actually took effect.
+var (
+	version         = "0.1.0-dev"
+	webuiVersion    = ""
+	packageRevision = ""
+	commit          = ""
+	buildTime       = ""
+)
 
 // listenFunc is replaced by tests to bind an ephemeral port while still
 // observing the address the controller was asked to listen on.
@@ -73,6 +80,7 @@ func main() {
 // until ctx is cancelled or the server fails. Cancelling ctx triggers a
 // graceful shutdown that drains in-flight requests before the database closes.
 func run(ctx context.Context, args []string, stderr io.Writer) error {
+	startedAt := time.Now().UTC()
 	flags := flag.NewFlagSet("tunflow", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
@@ -179,11 +187,35 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 		return fmt.Errorf("restore interfaces: %w", err)
 	}
 	subscriptionManager.SetDelayTester(interfaceManager)
+	dashboardMonitor, err := monitor.New(ctx, monitor.Options{
+		Traffic:   interfaceManager,
+		Store:     store,
+		StartedAt: startedAt,
+		Logger:    logger,
+	})
+	if err != nil {
+		return err
+	}
 	defer func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 		if err := interfaceManager.Shutdown(shutdownCtx); err != nil {
 			logger.Error("failed to stop interfaces", "error", err)
+		}
+	}()
+	qualityService, err := quality.New(ctx, quality.Options{
+		Catalog:  subscriptionManager,
+		Speed:    interfaceManager,
+		Settings: store,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		if err := qualityService.Shutdown(shutdownCtx); err != nil {
+			logger.Error("failed to stop node quality tasks", "error", err)
 		}
 	}()
 
@@ -194,6 +226,11 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 	app, err := server.New(server.Options{
 		Operations:    ops,
 		Version:       version,
+		WebUIVersion:  webuiVersion,
+		Revision:      packageRevision,
+		Commit:        commit,
+		BuildTime:     buildTime,
+		StartedAt:     startedAt,
 		Logger:        logger,
 		WebDir:        *webDir,
 		WebFS:         web.Assets(),
@@ -203,6 +240,8 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 		Interfaces:    interfaceManager,
 		Subscriptions: subscriptionManager,
 		Nodes:         subscriptionManager,
+		Monitor:       dashboardMonitor,
+		Quality:       qualityService,
 	})
 	if err != nil {
 		return err
@@ -221,6 +260,8 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 		return fmt.Errorf("listen on %q: %w", *listen, err)
 	}
 
+	stopMonitor := dashboardMonitor.Start(ctx)
+	defer stopMonitor()
 	stopOps := ops.Start(ctx)
 	defer stopOps()
 	httpServer := &http.Server{

@@ -20,10 +20,12 @@ type linuxDelayBackend struct{}
 
 func newPlatformDelayBackend() DelayBackend { return linuxDelayBackend{} }
 
-func (linuxDelayBackend) ProbeNode(ctx context.Context, spec DelaySpec) (int, error) {
+// startLinuxProbe owns one short-lived isolated Mihomo process. The returned
+// stop function terminates it and must be deferred by the caller.
+func startLinuxProbe(ctx context.Context, spec DelaySpec) (string, *http.Client, func(), error) {
 	logFile, err := os.OpenFile(spec.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return 0, fmt.Errorf("%w: open probe log", ErrProbeUnavailable)
+		return "", nil, nil, fmt.Errorf("%w: open probe log", ErrProbeUnavailable)
 	}
 	cmd := exec.Command(spec.BinaryPath, "-d", spec.RuntimeDir, "-f", spec.ConfigPath)
 	cmd.Dir = spec.RuntimeDir
@@ -32,7 +34,7 @@ func (linuxDelayBackend) ProbeNode(ctx context.Context, spec DelaySpec) (int, er
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
 	if err := cmd.Start(); err != nil {
 		_ = logFile.Close()
-		return 0, fmt.Errorf("%w: start probe engine", ErrProbeUnavailable)
+		return "", nil, nil, fmt.Errorf("%w: start probe engine", ErrProbeUnavailable)
 	}
 	_ = logFile.Close()
 	handle := &processHandle{cmd: cmd, done: make(chan struct{})}
@@ -40,28 +42,58 @@ func (linuxDelayBackend) ProbeNode(ctx context.Context, spec DelaySpec) (int, er
 		handle.err = cmd.Wait()
 		close(handle.done)
 	}()
-	defer (linuxBackend{}).stopProcess(handle)
 
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", spec.ControlPort)
 	transport := &http.Transport{Proxy: nil}
-	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport}
+	stop := func() {
+		transport.CloseIdleConnections()
+		(linuxBackend{}).stopProcess(handle)
+	}
 	if err := waitForDelayAPI(ctx, handle, client, baseURL, spec.Secret); err != nil {
+		stop()
 		if ctx.Err() != nil {
-			return 0, ctx.Err()
+			return "", nil, nil, ctx.Err()
 		}
-		return 0, fmt.Errorf("%w: %v", ErrProbeUnavailable, err)
+		return "", nil, nil, fmt.Errorf("%w: %v", ErrProbeUnavailable, err)
 	}
 
 	// /version can respond before the proxy registry is ready, including
 	// for a single manually tested node. A startup 404 is not a failed dial.
 	if err := waitForAdapter(ctx, client, baseURL, spec); err != nil {
+		stop()
+		return "", nil, nil, err
+	}
+	return baseURL, client, stop, nil
+}
+
+func (linuxDelayBackend) ProbeNode(ctx context.Context, spec DelaySpec) (int, error) {
+	baseURL, client, stop, err := startLinuxProbe(ctx, spec)
+	if err != nil {
 		return 0, err
 	}
+	defer stop()
 	if spec.Exit != nil {
 		return resolveExit(ctx, spec)
 	}
 	return probeTargets(ctx, client, baseURL, spec)
+}
+
+func (linuxDelayBackend) ProbeSpeed(ctx context.Context, spec DelaySpec, opts SpeedTestOptions) (SpeedTestResult, error) {
+	if spec.MixedProxyPort <= 0 {
+		return SpeedTestResult{}, fmt.Errorf("%w: probe mixed proxy port is missing", ErrSpeedUnavailable)
+	}
+	_, _, stop, err := startLinuxProbe(ctx, spec)
+	if err != nil {
+		return SpeedTestResult{}, err
+	}
+	defer stop()
+	proxyURL := &url.URL{
+		Scheme: "http",
+		Host:   fmt.Sprintf("127.0.0.1:%d", spec.MixedProxyPort),
+		User:   url.UserPassword("probe", spec.Secret),
+	}
+	return measureSpeed(ctx, proxyURL, opts)
 }
 
 // Reuse one isolated Mihomo instance. A switch should still work when one

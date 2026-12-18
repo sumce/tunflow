@@ -23,3 +23,9 @@ export function formatBytes(bytes: number, locale: string): string {
   const value = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(size)
   return `${value} ${units[unit]}`
 }
+
+/** Format a byte-per-second value, keeping missing observations explicit. */
+export function formatRate(value: number | null | undefined, locale: string): string {
+  if (value === null || value === undefined || !Number.isFinite(value) || value < 0) return '—'
+  return `${formatBytes(value, locale)}/s`
+}

@@ -20,6 +20,9 @@ func TestCanvasDraftAndSharedRules(t *testing.T) {
 		catalog.nodes[id] = node
 		insertNodeRecord(t, m, node)
 	}
+	if policyProxy("DIRECT") || policyProxy("pass") {
+		t.Fatal("built-ins must not be proxy targets")
+	}
 	office, err := m.Create(ctx, CreateRequest{Name: "Office"})
 	if err != nil || office.SourceIP != "" || office.ExitMode != ExitModePolicy {
 		t.Fatalf("create: %+v %v", office, err)

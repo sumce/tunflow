@@ -79,7 +79,7 @@ func CheckShape(p Policy, l Layout) bool {
 	}
 	objects := map[string]bool{"interface": true, "default": true}
 	for _, r := range p.Rules {
-		if !idPattern.MatchString(r.ID) || objects[r.ID] || len(r.CIDR) > 64 || (r.Direction != "source" && r.Direction != "destination") {
+		if !idPattern.MatchString(r.ID) || r.ID == "library" || objects[r.ID] || len(r.CIDR) > 64 || (r.Direction != "source" && r.Direction != "destination") {
 			return false
 		}
 		objects[r.ID] = true

@@ -121,7 +121,7 @@ export function InterfaceDiagnosticsPanel({ native, diagnostics, busy, onDiagnos
         <div className="flex items-start gap-3">
           <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-accent" aria-hidden="true" />
           <div>
-            <h3 className="text-sm font-semibold">{t('interfaces.diagnostics.title')}</h3>
+            <h3 className="text-sm font-semibold">{t(native ? 'canvas.health' : 'interfaces.diagnostics.title')}</h3>
             <p className="mt-1 max-w-2xl text-xs leading-5 text-muted">
               {t(native ? 'canvas.scope' : 'interfaces.diagnostics.description')}
             </p>
@@ -161,9 +161,9 @@ export function InterfaceDiagnosticsPanel({ native, diagnostics, busy, onDiagnos
           </ul>
         </div>
       ) : busy ? (
-        <p className="mt-4 text-sm text-muted">{t('interfaces.diagnostics.running')}</p>
+        <p className="mt-4 text-sm text-muted">{t(native ? 'canvas.checking' : 'interfaces.diagnostics.running')}</p>
       ) : (
-        <p className="mt-4 text-sm text-muted">{t('interfaces.diagnostics.unverified')}</p>
+        <p className="mt-4 text-sm text-muted">{t(native ? 'canvas.unverified' : 'interfaces.diagnostics.unverified')}</p>
       )}
     </Panel>
   )

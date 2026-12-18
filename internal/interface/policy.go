@@ -114,11 +114,11 @@ func (m *Manager) policyLocked(ctx context.Context, id string) (PolicyDocument, 
 func (m *Manager) validateLocked(ctx context.Context, id string, draft routing.Policy) (routing.Policy, []routing.Issue, error) {
 	available := make(map[string]bool)
 	for _, nodeID := range draft.References() {
-		var exists bool
-		if err := m.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM nodes WHERE id=?)`, nodeID).Scan(&exists); err != nil {
+		var kind string
+		if err := m.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT type FROM nodes WHERE id=?),'')`, nodeID).Scan(&kind); err != nil {
 			return draft, nil, err
 		}
-		available[nodeID] = exists
+		available[nodeID] = policyProxy(kind)
 	}
 	normalized, issues := routing.Normalize(draft, available)
 	var duplicate bool
@@ -264,7 +264,13 @@ func (m *Manager) ApplyPolicy(ctx context.Context, id string, version int64) (Po
 		p.Revision++
 	}
 	commit := func() error { return m.persistPolicy(op, id, p, true) }
-	if p.Enabled && changed && (old == nil || !slices.Equal(old.Compile(), normalized.Compile())) {
+	routesChanged := changed && (old == nil || !slices.Equal(old.Compile(), normalized.Compile()))
+	if routesChanged && !p.Enabled {
+		if err = m.checkStopped(op, listenerFor(item, p)); err != nil {
+			return p, err
+		}
+	}
+	if p.Enabled && routesChanged {
 		err = m.transitionLocked(op, item, p, true, commit)
 	} else {
 		err = commit()

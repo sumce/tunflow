@@ -83,7 +83,7 @@ func writeNativeSection(ctx context.Context, l nativeListener, remove bool) erro
 	return err
 }
 
-func (linuxBackend) checkNative(ctx context.Context, l nativeListener) error {
+func (linuxBackend) checkNative(ctx context.Context, l nativeListener, known bool) error {
 	exists, err := nativeSection(ctx, l)
 	if err != nil {
 		return err
@@ -95,6 +95,13 @@ func (linuxBackend) checkNative(ctx context.Context, l nativeListener) error {
 		}
 	}
 	if _, err = net.InterfaceByName(l.Device); err == nil {
+		// A live reload must never adopt a device or a UCI section that
+		// changed owners since the last successful activation.
+		if known && exists {
+			if ready, alias := nativeDevice(l); ready && alias == tunAliasPrefix+l.ID {
+				return nil
+			}
+		}
 		return ErrNativeNotReady
 	}
 	addrs, err := net.InterfaceAddrs()

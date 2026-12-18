@@ -538,6 +538,8 @@ export const zhCN = {
   'canvas.interface_exists': "名称重复或已有单来源兼容接口。",
   'canvas.invalid_request': "请检查名称、节点引用和规则格式。",
   'canvas.ingress': "外部引流",
+  'canvas.health': '接口状态检查',
+  'canvas.unverified': '检查 Mihomo 进程、TUN 设备和 netifd 逻辑接口。实际出口请从客户端确认。',
   'canvas.ingressHint': "需在 OpenWrt 上核对引流与源地址。",
   'canvas.netifd': "逻辑接口",
   'canvas.chooseInterface': "选择虚拟接口",

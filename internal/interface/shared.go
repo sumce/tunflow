@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sumce/tunflow/internal/routing"
@@ -50,10 +51,20 @@ func (e *sharedEngine) active(id string) bool {
 // Kept separate from the legacy routing backend. Native listeners never
 // install ingress classification, fw4 rules or policy routes.
 type nativePlatform interface {
-	checkNative(context.Context, nativeListener) error
+	checkNative(context.Context, nativeListener, bool) error
 	syncNative(context.Context, nativeListener) error
 	nativeStatus(context.Context, nativeListener) (bool, bool)
 	removeNative(context.Context, nativeListener) error
+}
+
+// A subscription may contain Mihomo built-ins. They cannot be chosen as
+// proxy nodes, even if other metadata looks like a normal library entry.
+func policyProxy(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "", "direct", "reject", "reject-drop", "pass", "compatible":
+		return false
+	}
+	return true
 }
 
 func (m *Manager) sharedConfig(ctx context.Context, set listeners) ([]byte, error) {
@@ -75,7 +86,8 @@ func (m *Manager) sharedConfig(ctx context.Context, set listeners) ([]byte, erro
 				continue
 			}
 			node, err := m.requireNode(ctx, nodeID)
-			if err != nil || node.Config == nil {
+			kind, _ := node.Config["type"].(string)
+			if err != nil || !policyProxy(node.Type) || !policyProxy(kind) {
 				return nil, ErrInvalidPolicy
 			}
 			cfg := maps.Clone(node.Config)
@@ -126,6 +138,44 @@ func (m *Manager) prepareShared(ctx context.Context, version string) error {
 	return nil
 }
 
+func checkedCandidate(ctx context.Context, data []byte, dir, binary string) (string, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	file, err := os.CreateTemp(dir, "candidate-*.yaml")
+	if err != nil {
+		return "", err
+	}
+	_, err = file.Write(data)
+	if closeErr := file.Close(); err != nil || closeErr != nil {
+		os.Remove(file.Name())
+		return "", ErrBackend
+	}
+	if err = exec.CommandContext(ctx, binary, "-t", "-d", dir, "-f", file.Name()).Run(); err != nil {
+		os.Remove(file.Name())
+		return "", ErrInvalidPolicy
+	}
+	return file.Name(), nil
+}
+
+// A stopped interface can be edited before a core is installed. Always
+// compile it, and also run Mihomo's parser when a verified core is available.
+func (m *Manager) checkStopped(ctx context.Context, l nativeListener) error {
+	data, err := m.sharedConfig(ctx, listeners{l.ID: l})
+	if err != nil {
+		return err
+	}
+	version, err := m.preparedCoreLocked(ctx)
+	if err != nil || version == "" {
+		return err
+	}
+	path, err := checkedCandidate(ctx, data, m.interfaceRuntimeDir("shared"), m.coreBinaryPath(version))
+	if err != nil {
+		return err
+	}
+	return os.Remove(path)
+}
+
 // The private file is only needed for static checking and initial process
 // startup. Hot reload uses the same bytes over the authenticated loopback API.
 func (m *Manager) loadShared(ctx context.Context, set listeners, previous listeners, touched *bool) error {
@@ -148,28 +198,16 @@ func (m *Manager) loadShared(ctx context.Context, set listeners, previous listen
 	if err != nil {
 		return err
 	}
-	dir := m.interfaceRuntimeDir("shared")
-	if err = os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	file, err := os.CreateTemp(dir, "candidate-*.yaml")
+	dir, binary := m.interfaceRuntimeDir("shared"), m.coreBinaryPath(e.version)
+	path, err := checkedCandidate(ctx, data, dir, binary)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(file.Name())
-	_, err = file.Write(data)
-	if closeErr := file.Close(); err != nil || closeErr != nil {
-		return ErrBackend
-	}
-	binary := m.coreBinaryPath(e.version)
-	if err = exec.CommandContext(ctx, binary, "-t", "-d", dir, "-f", file.Name()).Run(); err != nil {
-		return ErrInvalidPolicy
-	}
+	defer os.Remove(path)
 	for id, l := range set {
-		if _, known := previous[id]; !known || !engineHandleAlive(e.handle) {
-			if err := platform.checkNative(ctx, l); err != nil {
-				return ErrNativeNotReady
-			}
+		_, known := previous[id]
+		if err := platform.checkNative(ctx, l, known && engineHandleAlive(e.handle)); err != nil {
+			return ErrNativeNotReady
 		}
 	}
 	transport := &http.Transport{Proxy: nil}
@@ -178,7 +216,7 @@ func (m *Manager) loadShared(ctx context.Context, set listeners, previous listen
 	url := fmt.Sprintf("http://127.0.0.1:%d", e.port)
 	if !engineHandleAlive(e.handle) {
 		first := set[slices.Sorted(maps.Keys(set))[0]]
-		spec := EngineSpec{InterfaceID: first.ID, Device: first.Device, CoreVersion: e.version, BinaryPath: binary, RuntimeDir: dir, ConfigPath: file.Name(), LogPath: os.DevNull}
+		spec := EngineSpec{InterfaceID: first.ID, Device: first.Device, CoreVersion: e.version, BinaryPath: binary, RuntimeDir: dir, ConfigPath: path, LogPath: os.DevNull}
 		*touched = true
 		e.handle, err = m.backend.StartEngine(ctx, spec)
 		if err != nil {
@@ -274,7 +312,7 @@ func (m *Manager) transitionLocked(ctx context.Context, item Interface, p Policy
 	}
 	rollback, cancel := context.WithTimeout(context.Background(), rollbackOperationTimeout)
 	defer cancel()
-	if restoreErr := m.loadShared(rollback, old, next, &touched); restoreErr != nil {
+	if restoreErr := m.loadShared(rollback, old, old, &touched); restoreErr != nil {
 		m.failSharedLocked("rollback failed")
 		return ErrRollbackFailed
 	}

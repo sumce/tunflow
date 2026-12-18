@@ -53,10 +53,24 @@ func (linuxDelayBackend) ProbeNode(ctx context.Context, spec DelaySpec) (int, er
 		return 0, fmt.Errorf("%w: %v", ErrProbeUnavailable, err)
 	}
 
+	return probeTargets(ctx, client, baseURL, spec)
+}
+
+// Reuse one isolated Mihomo instance. A switch should still work when one
+// destination is blocked. Manual latency measurements keep a fixed target.
+func probeTargets(ctx context.Context, client *http.Client, baseURL string, spec DelaySpec) (int, error) {
+	delay, err := requestDelay(ctx, client, baseURL, spec, delayTargetURL)
+	if err != nil && spec.Preflight && ctx.Err() == nil {
+		return requestDelay(ctx, client, baseURL, spec, "https://www.cloudflare.com/cdn-cgi/trace")
+	}
+	return delay, err
+}
+
+func requestDelay(ctx context.Context, client *http.Client, baseURL string, spec DelaySpec, target string) (int, error) {
 	delayCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	endpoint := fmt.Sprintf("%s/proxies/%s/delay?timeout=5000&url=%s",
-		baseURL, url.PathEscape(spec.ProxyName), url.QueryEscape(delayTargetURL))
+		baseURL, url.PathEscape(spec.ProxyName), url.QueryEscape(target))
 	request, err := http.NewRequestWithContext(delayCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return 0, fmt.Errorf("build delay request")
@@ -81,15 +95,15 @@ func (linuxDelayBackend) ProbeNode(ctx context.Context, spec DelaySpec) (int, er
 		return 0, fmt.Errorf("%w: delay check returned HTTP %d", ErrProbeUnavailable, response.StatusCode)
 	}
 	var payload struct {
-		Delay int `json:"delay"`
+		Delay *int `json:"delay"`
 	}
 	if err := json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&payload); err != nil {
 		return 0, fmt.Errorf("%w: invalid delay response", ErrProbeUnavailable)
 	}
-	if payload.Delay < 0 {
+	if payload.Delay == nil || *payload.Delay < 0 {
 		return 0, fmt.Errorf("%w: invalid delay result", ErrProbeUnavailable)
 	}
-	return payload.Delay, nil
+	return *payload.Delay, nil
 }
 
 func waitForDelayAPI(ctx context.Context, handle *processHandle, client *http.Client, baseURL, secret string) error {

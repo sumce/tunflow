@@ -66,6 +66,7 @@ export type InterfaceErrorKind =
   | 'node_not_found'
   | 'node_in_use'
   | 'core_not_prepared'
+  | 'exit_unavailable'
   | 'apply_failed_restored'
   | 'rollback_failed'
   | 'internal_error'
@@ -95,6 +96,7 @@ const ERROR_BY_STATUS: Record<number, Partial<Record<string, InterfaceErrorKind>
     interface_exists: 'interface_exists',
     node_in_use: 'node_in_use',
     core_not_prepared: 'core_not_prepared',
+    exit_unavailable: 'exit_unavailable',
     apply_failed_restored: 'apply_failed_restored',
   },
   500: { internal_error: 'internal_error', rollback_failed: 'rollback_failed' },

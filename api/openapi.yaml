@@ -542,14 +542,18 @@ paths:
       description: |
         Updates the single interface. `exitMode` and `nodeId` select a SOCKS5
         or subscription/manual node exit; omitting exitMode keeps the current
-        mode. If it is running, the new configuration is applied and the
-        previous running configuration is restored when the new engine or
-        policy cannot be verified. Once a running switch begins, its runtime
+        mode. Changing a running exit first probes the candidate through
+        Mihomo, trying a second HTTPS target if needed. Failed preflight
+        returns `409 exit_unavailable` without stopping the old engine.
+        During replacement and rollback, a separate guard blocks the old
+        selection of IPv4 TCP traffic until a verified policy is committed.
+        Once a running switch begins, its runtime
         and rollback work is independent of the HTTP request lifetime, and
         both the old and candidate node references are protected from a
         concurrent subscription refresh. A failed candidate with a successful
         restore returns `409 apply_failed_restored`; a failed restore returns
-        `500 rollback_failed` and leaves the interface non-running. Empty
+        `500 rollback_failed` and keeps the guard until a successful start
+        or explicit stop/delete. Empty
         credential fields keep the stored credentials. Same-origin write
         protection applies.
       parameters:
@@ -586,7 +590,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: New configuration failed; previous configuration was restored
+          description: Candidate exit failed preflight (exit_unavailable) or the previous configuration was restored (apply_failed_restored)
           content:
             application/json:
               schema:
@@ -710,9 +714,11 @@ paths:
       operationId: restartInterface
       summary: Restart the interface with its current configuration
       description: |
-        Stops the current engine and policy, then launches the persisted
-        configuration again. A failed restart leaves the interface in the
-        `error` state; it does not silently restore a previous engine.
+        Protects the running interface's selected IPv4 TCP traffic before
+        stopping the engine and rebuilding its policy. If protection cannot
+        be installed, the old engine stays active. A failed relaunch leaves
+        the interface in `error` with traffic blocked until a successful
+        start or explicit stop/delete.
         Same-origin write protection applies.
       parameters:
         - $ref: "#/components/parameters/InterfaceId"
@@ -1921,7 +1927,7 @@ components:
             `upstream_error`, `invalid_metadata`, `upstream_timeout`,
             `download_busy`, `download_not_found`, `forbidden`,
             `interface_not_found`, `interface_exists`, `core_not_prepared`,
-            `apply_failed_restored`, `rollback_failed`,
+            `exit_unavailable`, `apply_failed_restored`, `rollback_failed`,
             `subscription_not_found`, `subscription_in_use`,
             `subscription_refresh_failed`, `node_not_found`, `node_in_use`,
             `node_managed`, `delay_failed`, `delay_timeout`, `delay_unavailable`,

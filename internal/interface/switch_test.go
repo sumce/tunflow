@@ -259,6 +259,9 @@ func TestManagerSwitchRollsBackWhenCandidatePersistenceFails(t *testing.T) {
 	}
 	backend.mu.Lock()
 	starts := len(backend.started)
+	if !backend.stopProtected || backend.protected != "" {
+		t.Error("rollback must keep protection through candidate cleanup then release it")
+	}
 	backend.mu.Unlock()
 	if starts != 3 {
 		t.Fatalf("engine starts = %d, want old + candidate + restored old", starts)
@@ -315,6 +318,12 @@ func TestManagerSwitchFailureWithoutRestoreIsReported(t *testing.T) {
 	if current.NodeID != "nd_a" {
 		t.Fatalf("interface after failed rollback = %+v, want previous node", current)
 	}
+	if backend.protected != item.ID {
+		t.Fatal("failed rollback released the old traffic selection")
+	}
+	if _, err := manager.Stop(ctx, item.ID); err != nil || backend.protected != "" {
+		t.Fatalf("explicit stop did not release protection: %v", err)
+	}
 }
 
 func TestManagerRestartRebuildsRuntime(t *testing.T) {
@@ -332,6 +341,11 @@ func TestManagerRestartRebuildsRuntime(t *testing.T) {
 	if _, err := manager.Start(ctx, item.ID); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	backend.protectErr = errors.New("guard collision")
+	if _, err := manager.Restart(ctx, item.ID); err == nil || backend.stopped != 0 {
+		t.Fatal("restart must not stop the engine if protection is unavailable")
+	}
+	backend.protectErr = nil
 	restarted, err := manager.Restart(ctx, item.ID)
 	if err != nil || restarted.State != StateRunning {
 		t.Fatalf("Restart = %+v, %v", restarted, err)
@@ -346,9 +360,47 @@ func TestManagerRestartRebuildsRuntime(t *testing.T) {
 	backend.mu.Lock()
 	starts := len(backend.started)
 	stops := backend.stopped
+	if !backend.stopProtected || backend.protected != "" {
+		t.Error("restart must protect before stopping and release after verification")
+	}
 	backend.mu.Unlock()
 	if starts != 2 || stops < 1 {
 		t.Fatalf("starts=%d stops=%d, want a rebuilt engine", starts, stops)
+	}
+}
+
+func TestUnavailableExitKeepsOriginalEngine(t *testing.T) {
+	ctx := context.Background()
+	manager, backend := newTestManager(t)
+	if _, err := manager.PrepareCore(ctx, "v1.19.35"); err != nil {
+		t.Fatal(err)
+	}
+	item, err := manager.Create(ctx, CreateRequest{
+		Name: "lan-a", SourceIP: "192.168.1.50", Socks5Host: "203.0.113.50", Socks5Port: 1080,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = manager.Start(ctx, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Shutdown(ctx)
+	probe := &fakeDelayBackend{err: ErrProbeUnavailable}
+	manager.delay = probe
+	change := UpdateRequest{Name: item.Name, SourceIP: item.SourceIP, Socks5Host: "203.0.113.51", Socks5Port: 1080}
+	if _, err := manager.Update(ctx, item.ID, change); !errors.Is(err, ErrExitUnavailable) {
+		t.Fatalf("preflight failure = %v", err)
+	}
+	current, ok, err := manager.Get(ctx, item.ID)
+	if err != nil || !ok || current.Socks5Host != item.Socks5Host || current.State != StateRunning ||
+		backend.stopped != 0 || backend.protected != "" || !probe.spec.Preflight ||
+		!strings.Contains(probe.config, change.Socks5Host) {
+		t.Fatalf("failed preflight disturbed the old exit or probed the wrong one: %v", err)
+	}
+	probe.err = nil
+	updated, err := manager.Update(ctx, item.ID, change)
+	if err != nil || updated.Socks5Host != change.Socks5Host || !backend.stopProtected || backend.protected != "" {
+		t.Fatalf("switch after recovery failed: %v", err)
 	}
 }
 

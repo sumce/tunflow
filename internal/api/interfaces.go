@@ -307,6 +307,8 @@ func writeInterfaceError(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusConflict, ErrorResponse{Error: "interface_exists", Message: "only one interface is supported in this MVP"})
 	case errors.Is(err, iface.ErrCoreNotReady):
 		writeJSON(w, http.StatusConflict, ErrorResponse{Error: "core_not_prepared", Message: "prepare a verified Mihomo core first"})
+	case errors.Is(err, iface.ErrExitUnavailable):
+		writeJSON(w, http.StatusConflict, ErrorResponse{Error: "exit_unavailable", Message: "candidate exit failed preflight, current configuration unchanged"})
 	case errors.Is(err, iface.ErrApplyFailed):
 		writeJSON(w, http.StatusConflict, ErrorResponse{Error: "apply_failed_restored", Message: "new configuration failed; previous configuration was restored"})
 	case errors.Is(err, iface.ErrRollbackFailed):

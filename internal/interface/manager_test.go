@@ -55,6 +55,9 @@ type fakeBackend struct {
 	failSource        string
 	failNodeID        string
 	stopped           int
+	protected         string
+	protectErr        error
+	stopProtected     bool
 	conflictErr       error
 	installCalls      int
 	repairCalls       int
@@ -69,6 +72,23 @@ func (f *fakeBackend) CheckConflicts(context.Context, EngineSpec) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.conflictErr
+}
+func (f *fakeBackend) ProtectTraffic(_ context.Context, spec EngineSpec) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.protectErr != nil {
+		return f.protectErr
+	}
+	f.protected = spec.InterfaceID
+	return nil
+}
+func (f *fakeBackend) ReleaseTraffic(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.protected == id {
+		f.protected = ""
+	}
+	return nil
 }
 func (f *fakeBackend) StartEngine(ctx context.Context, spec EngineSpec) (EngineHandle, error) {
 	if err := ctx.Err(); err != nil {
@@ -134,6 +154,7 @@ func (f *fakeBackend) StopEngine(_ context.Context, handle EngineHandle) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stopped++
+	f.stopProtected = f.protected != ""
 	if ph, ok := handle.(*fakeHandle); ok {
 		ph.finish(nil)
 	}
@@ -178,6 +199,7 @@ func newTestManagerWithNodes(t *testing.T, nodes NodeProvider) (*Manager, *fakeB
 		DB: store.DB(), DataDir: dir,
 		Artifacts:           &fakeArtifacts{path: gzipPath, artifact: artifact},
 		Backend:             backend,
+		Delay:               &fakeDelayBackend{},
 		Nodes:               nodes,
 		PolicyCheckInterval: time.Hour,
 	})

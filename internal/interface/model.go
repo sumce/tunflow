@@ -38,12 +38,13 @@ const (
 )
 
 var (
-	ErrNotFound     = errors.New("interface: not found")
-	ErrExists       = errors.New("interface: already exists")
-	ErrInvalid      = errors.New("interface: invalid request")
-	ErrCoreNotReady = errors.New("interface: core runtime is not prepared")
-	ErrBackend      = errors.New("interface: runtime backend failed")
-	ErrBusy         = errors.New("interface: runtime operation already in progress")
+	ErrNotFound        = errors.New("interface: not found")
+	ErrExists          = errors.New("interface: already exists")
+	ErrInvalid         = errors.New("interface: invalid request")
+	ErrCoreNotReady    = errors.New("interface: core runtime is not prepared")
+	ErrBackend         = errors.New("interface: runtime backend failed")
+	ErrBusy            = errors.New("interface: runtime operation already in progress")
+	ErrExitUnavailable = errors.New("interface: candidate exit preflight failed")
 	// ErrApplyFailed reports that a running interface rejected the candidate
 	// configuration but the previous configuration was restored and is
 	// running again. ErrRollbackFailed reports the worse case where the
@@ -184,6 +185,8 @@ type DelaySpec struct {
 	Secret      string
 	ProxyName   string
 	ProxyGroup  string
+	// Preflight permits a second independent target during an exit change.
+	Preflight bool
 }
 
 // Backend owns the platform-specific Mihomo process, TUN device and policy
@@ -193,6 +196,9 @@ type Backend interface {
 	FreeBytes(path string) (uint64, error)
 	VerifyCore(ctx context.Context, binaryPath, version string) error
 	CheckConflicts(ctx context.Context, spec EngineSpec) error
+	// A transition guard outlives policy cleanup and a failed rollback.
+	ProtectTraffic(ctx context.Context, spec EngineSpec) error
+	ReleaseTraffic(ctx context.Context, interfaceID string) error
 	StartEngine(ctx context.Context, spec EngineSpec) (EngineHandle, error)
 	InstallPolicy(ctx context.Context, spec EngineSpec) error
 	RepairPolicy(ctx context.Context, spec EngineSpec) error

@@ -23,6 +23,9 @@ func (unsupportedBackend) VerifyCore(context.Context, string, string) error { re
 
 func (unsupportedBackend) CheckConflicts(context.Context, EngineSpec) error { return nil }
 
+func (unsupportedBackend) ProtectTraffic(context.Context, EngineSpec) error { return unsupported() }
+func (unsupportedBackend) ReleaseTraffic(context.Context, string) error     { return nil }
+
 func (unsupportedBackend) StartEngine(context.Context, EngineSpec) (EngineHandle, error) {
 	return nil, unsupported()
 }

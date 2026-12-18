@@ -28,6 +28,7 @@ const (
 	requiredRuntimeFreeBytes = uint64(64 << 20)
 	runtimeVerifyTimeout     = 10 * time.Second
 	engineStartupTimeout     = 15 * time.Second
+	exitPreflightTimeout     = 15 * time.Second
 	switchOperationTimeout   = 60 * time.Second
 	rollbackOperationTimeout = 45 * time.Second
 	runtimeOperationTimeout  = 60 * time.Second
@@ -347,8 +348,6 @@ func (m *Manager) startLocked(ctx context.Context, item Interface) (Interface, e
 	if err != nil {
 		return m.recordStartFailureLocked(ctx, item, err)
 	}
-	inst := &runtimeInstance{handle: handle, spec: spec}
-	m.runtime[item.ID] = inst
 	item.State = StateRunning
 	item.LastError = ""
 	item.CoreVersion = spec.CoreVersion
@@ -356,12 +355,29 @@ func (m *Manager) startLocked(ctx context.Context, item Interface) (Interface, e
 	item.UpdatedAt = m.now().UTC()
 	if err := m.updateLocked(ctx, item); err != nil {
 		m.stopLaunchedLocked(handle, spec)
-		delete(m.runtime, item.ID)
-		return Interface{}, err
+		return m.recordStartFailureLocked(ctx, item, err)
 	}
-	go m.watch(item.ID, inst)
-	go m.watchPolicy(item.ID, inst)
+	if err := m.finishLaunchLocked(ctx, handle, spec); err != nil {
+		m.stopLaunchedLocked(handle, spec)
+		return m.recordStartFailureLocked(ctx, item, err)
+	}
 	return item, nil
+}
+
+// Release a pending guard only after policy verification and persistence.
+// This also recovers guards left by an interrupted switch on Restore/Start.
+func (m *Manager) finishLaunchLocked(ctx context.Context, handle EngineHandle, spec EngineSpec) error {
+	if !engineHandleAlive(handle) {
+		return errors.New("engine exited before the switch completed")
+	}
+	if err := m.backend.ReleaseTraffic(ctx, spec.InterfaceID); err != nil {
+		return err
+	}
+	inst := &runtimeInstance{handle: handle, spec: spec}
+	m.runtime[spec.InterfaceID] = inst
+	go m.watch(spec.InterfaceID, inst)
+	go m.watchPolicy(spec.InterfaceID, inst)
+	return nil
 }
 
 // launchLocked starts an engine and installs/verifies its policy without
@@ -434,10 +450,12 @@ func engineHandleAlive(handle EngineHandle) bool {
 }
 
 func (m *Manager) recordStartFailureLocked(ctx context.Context, item Interface, cause error) (Interface, error) {
+	failureCtx, cancel := detachedOperationContext(ctx, 5*time.Second)
+	defer cancel()
 	item.State = StateError
 	item.LastError = cause.Error()
 	item.UpdatedAt = m.now().UTC()
-	_ = m.updateLocked(ctx, item)
+	_ = m.updateLocked(failureCtx, item)
 	return Interface{}, cause
 }
 
@@ -453,7 +471,7 @@ func (m *Manager) Stop(ctx context.Context, id string) (Interface, error) {
 	}
 	opCtx, cancel := detachedOperationContext(ctx, runtimeOperationTimeout)
 	defer cancel()
-	if err := m.stopRuntimeLocked(opCtx, id, item); err != nil {
+	if err := m.stopAndReleaseLocked(opCtx, item); err != nil {
 		// If the engine could not be stopped, keep reflecting the previous
 		// state. If it did stop and only cleanup failed, the interface is no
 		// longer running and must never be shown as running.
@@ -493,7 +511,7 @@ func (m *Manager) Restart(ctx context.Context, id string) (Interface, error) {
 	opCtx, cancel := detachedOperationContext(ctx, runtimeOperationTimeout)
 	defer cancel()
 	if m.runtime[id] != nil {
-		if err := m.stopRuntimeLocked(opCtx, id, item); err != nil {
+		if err := m.stopForTransitionLocked(opCtx, item); err != nil {
 			if m.runtime[id] != nil {
 				return Interface{}, err
 			}
@@ -504,23 +522,50 @@ func (m *Manager) Restart(ctx context.Context, id string) (Interface, error) {
 	return m.startLocked(opCtx, item)
 }
 
+// The old selection stays protected across all policy cleanup, including
+// candidate failure and rollback. A failed guard install must not stop it.
+func (m *Manager) stopForTransitionLocked(ctx context.Context, item Interface) error {
+	inst := m.runtime[item.ID]
+	if err := m.backend.ProtectTraffic(ctx, inst.spec); err != nil {
+		return fmt.Errorf("protect interface traffic: %w", err)
+	}
+	err := m.stopRuntimeLocked(ctx, item.ID, item)
+	if err != nil && m.runtime[item.ID] != nil && engineHandleAlive(inst.handle) {
+		// Stop refused and the original engine is still running.
+		if verifyErr := m.backend.VerifyPolicy(ctx, inst.spec); verifyErr != nil {
+			return errors.Join(err, verifyErr)
+		}
+		return errors.Join(err, m.backend.ReleaseTraffic(ctx, item.ID))
+	}
+	return err
+}
+
+// Explicit stop/delete restores the original path even after a failed
+// restart or rollback left no runtime instance in memory.
+func (m *Manager) stopAndReleaseLocked(ctx context.Context, item Interface) error {
+	err := m.stopRuntimeLocked(ctx, item.ID, item)
+	if m.runtime[item.ID] != nil {
+		return err
+	}
+	return errors.Join(err, m.backend.ReleaseTraffic(ctx, item.ID))
+}
+
 // stopRuntimeLocked stops the engine and removes only TunFlow-owned runtime
 // resources. It does not modify the interfaces row.
 func (m *Manager) stopRuntimeLocked(ctx context.Context, id string, item Interface) error {
 	inst := m.runtime[id]
-	spec := m.specForRecord(item)
-	if inst != nil {
-		inst.stopping = true
-		spec = inst.spec
-		if err := m.backend.StopEngine(ctx, inst.handle); err != nil {
-			// The engine may still be alive. Keep it visible so a failed stop
-			// never leaves the runtime map claiming a different truth.
-			inst.stopping = false
-			return fmt.Errorf("stop engine: %w", err)
-		}
-		delete(m.runtime, id)
+	if inst == nil {
+		return m.cleanupStaleLocked(ctx, m.specForRecord(item))
 	}
-	return m.cleanupStaleLocked(ctx, spec)
+	// Reuse the live spec. Re-resolving a hostname here would add DNS
+	// latency while the transition guard is already blocking traffic.
+	inst.stopping = true
+	if err := m.backend.StopEngine(ctx, inst.handle); err != nil {
+		inst.stopping = false
+		return fmt.Errorf("stop engine: %w", err)
+	}
+	delete(m.runtime, id)
+	return m.cleanupStaleLocked(ctx, inst.spec)
 }
 
 func (m *Manager) cleanupStaleLocked(ctx context.Context, spec EngineSpec) error {
@@ -544,7 +589,7 @@ func (m *Manager) Delete(ctx context.Context, id string) error {
 	}
 	opCtx, cancel := detachedOperationContext(ctx, runtimeOperationTimeout)
 	defer cancel()
-	if err := m.stopRuntimeLocked(opCtx, id, item); err != nil {
+	if err := m.stopAndReleaseLocked(opCtx, item); err != nil {
 		if m.runtime[id] == nil {
 			item.State = StateError
 			item.LastError = err.Error()
@@ -599,8 +644,12 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (Int
 	next.HasCredentials = normalized.Socks5Username != "" || normalized.Socks5Password != ""
 	next.UpdatedAt = m.now().UTC()
 	if !wasRunning {
-		next.State = StateStopped
-		next.LastError = ""
+		// Editing an errored interface does not release its traffic guard.
+		// Leave Stop available until recovery or an explicit stop.
+		if old.State != StateError {
+			next.State = StateStopped
+			next.LastError = ""
+		}
 		if err := m.updateLocked(ctx, next); err != nil {
 			return Interface{}, err
 		}
@@ -620,14 +669,26 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (Int
 	}
 	defer m.releaseNodeGuards(id, guardedNodes)
 
-	if next.ExitMode == ExitModeNode {
-		selectedNode, err := m.requireNode(opCtx, next.NodeID)
-		if err != nil {
-			return Interface{}, err
-		}
-		next.NodeName = selectedNode.Name
+	candidate, err := m.exitProbeNode(opCtx, next)
+	if err != nil {
+		return Interface{}, err
 	}
-	if err := m.stopRuntimeLocked(opCtx, id, old); err != nil {
+	if next.ExitMode == ExitModeNode {
+		next.NodeName = candidate.Name
+	}
+	if old.ExitMode != next.ExitMode || old.NodeID != next.NodeID ||
+		old.Socks5Host != next.Socks5Host || old.Socks5Port != next.Socks5Port ||
+		old.Socks5Username != next.Socks5Username || old.Socks5Password != next.Socks5Password {
+		// Probe through the actual protocol (including authentication and
+		// UDP-based transports) while the old engine is still serving traffic.
+		probeCtx, stopProbe := context.WithTimeout(opCtx, exitPreflightTimeout)
+		_, probeErr := m.probeNode(probeCtx, m.runtime[id].spec.BinaryPath, candidate, true)
+		stopProbe()
+		if probeErr != nil {
+			return Interface{}, ErrExitUnavailable
+		}
+	}
+	if err := m.stopForTransitionLocked(opCtx, old); err != nil {
 		if m.runtime[id] != nil {
 			// The engine could not be stopped. Do not touch the persisted
 			// configuration; the old runtime is still present.
@@ -660,15 +721,11 @@ func (m *Manager) Update(ctx context.Context, id string, req UpdateRequest) (Int
 	// A process can exit in the small window between verification and the
 	// database commit. If it did, undo the committed candidate rather than
 	// returning a running interface whose engine is already gone.
-	if !engineHandleAlive(handle) {
+	if err := m.finishLaunchLocked(opCtx, handle, spec); err != nil {
 		m.stopLaunchedLocked(handle, spec)
-		return m.restorePreviousLocked(old, true, fmt.Errorf("engine exited before the switch completed"))
+		return m.restorePreviousLocked(old, true, err)
 	}
 
-	inst := &runtimeInstance{handle: handle, spec: spec}
-	m.runtime[id] = inst
-	go m.watch(id, inst)
-	go m.watchPolicy(id, inst)
 	return applied, nil
 }
 

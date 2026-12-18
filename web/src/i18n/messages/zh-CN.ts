@@ -238,7 +238,7 @@ export const zhCN = {
   'interfaces.detail.hasCredentials': '已配置',
   'interfaces.detail.noCredentials': '无认证',
   'interfaces.form.runningNote':
-    '保存后会切换到新配置；如果启动或验证失败，Controller 会尝试恢复原配置。',
+    '更换出口前会先检测新节点。切换时代理连接可能短暂中断，失败后会尝试恢复原配置。',
   'interfaces.diagnostics.title': '连接与代理检测',
   'interfaces.diagnostics.description':
     '服务端逐项检查内核进程、TUN、策略路由、nftables、firewall4、出口连通性与代理出网。最终请从测试设备确认实际网页访问。',
@@ -280,10 +280,12 @@ export const zhCN = {
   'interfaces.errorKind.node_not_found': '所选节点不存在',
   'interfaces.errorKind.node_in_use': '节点正被接口选用',
   'interfaces.errorKind.core_not_prepared': '尚未准备可运行的 Mihomo 内核',
+  'interfaces.errorKind.exit_unavailable':
+    '新出口未通过连接检测，仍在使用原出口。请检查节点、凭据和网络。',
   'interfaces.errorKind.apply_failed_restored':
     '新配置启动失败，已恢复上一配置；接口仍在原配置上运行。',
   'interfaces.errorKind.rollback_failed':
-    '新配置启动失败，且恢复上一配置也失败；接口当前未运行，请查看“上次运行错误”后重试。',
+    '切换和回滚都失败了，原代理流量已阻断。请重试启动，或点击“停止”恢复原路。',
   'interfaces.errorKind.internal_error': 'Controller 内部错误或运行时启动失败',
   'interfaces.errorKind.timeout': '操作超时',
   'interfaces.errorKind.invalid_response': 'Controller 返回了无法识别的响应',

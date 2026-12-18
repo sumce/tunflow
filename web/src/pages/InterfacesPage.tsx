@@ -98,6 +98,8 @@ export function InterfacesPage() {
           return t('interfaces.errorKind.node_in_use')
         case 'core_not_prepared':
           return t('interfaces.errorKind.core_not_prepared')
+        case 'exit_unavailable':
+          return t('interfaces.errorKind.exit_unavailable')
         case 'apply_failed_restored':
           return t('interfaces.errorKind.apply_failed_restored')
         case 'rollback_failed':
@@ -437,7 +439,7 @@ export function InterfacesPage() {
               />
             ) : null}
             <div className="mt-4 flex flex-wrap gap-2">
-              {item.state === 'running' ? (
+              {item.state !== 'stopped' ? (
                 <Button
                   variant="secondary"
                   size="sm"
@@ -447,7 +449,8 @@ export function InterfacesPage() {
                   <Square className="h-3.5 w-3.5" aria-hidden="true" />
                   {t('interfaces.action.stop')}
                 </Button>
-              ) : (
+              ) : null}
+              {item.state !== 'running' ? (
                 <Button
                   variant="primary"
                   size="sm"
@@ -459,7 +462,7 @@ export function InterfacesPage() {
                   <Play className="h-3.5 w-3.5" aria-hidden="true" />
                   {t('interfaces.action.start')}
                 </Button>
-              )}
+              ) : null}
               {item.state === 'running' ? (
                 <Button
                   variant="secondary"

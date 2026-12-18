@@ -207,8 +207,8 @@ React + TypeScript + Vite，使用 Tailwind CSS、Radix UI、Lucide、React Flow
 当前单接口 MVP 已把上述事务原则落到以下具体顺序，详见 [ADR-0004](adr/0004-interface-switch-transactions.md)：
 
 1. 运行中切换先以 SQLite immediate 事务登记旧节点和候选节点的 `node_guards`；订阅刷新、订阅删除和手动节点删除必须尊重这些 guard，不能删除仍被切换引用的节点。
-2. 停止旧引擎后，在**不修改 `interfaces` 行**的前提下启动并验证候选引擎、TUN、策略路由和 firewall4。这样数据库在整个候选验证窗口仍指向旧配置，崩溃后也能按旧配置恢复。
-3. 候选通过验证后才提交接口行；提交失败则停止候选并重建旧配置。
+2. 更换出口时，通过候选节点预检 HTTPS 连通性，失败时保留旧引擎。切换与接口重启均在停止旧引擎前安装独立的临时 nftables 保护表。在**不修改 `interfaces` 行**的前提下启动并验证候选引擎、TUN、策略路由和 firewall4。这样数据库在整个候选验证窗口仍指向旧配置，崩溃后也能按旧配置恢复。
+3. 候选通过验证后才提交接口行，提交失败则停止候选并重建旧配置。验证并提交成功后解除保护，重启或回滚失败则保持阻断直到成功启动或用户显式停止、删除。
 4. 一旦运行操作开始，停止、启动、持久化和回滚都不再依赖原 HTTP 请求的生命周期；回滚使用独立于主操作超时的 context。
 5. 回滚成功返回明确的 `apply_failed_restored`；回滚失败返回 `rollback_failed` 并确保接口不处于 running。
 

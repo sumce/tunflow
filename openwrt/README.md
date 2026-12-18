@@ -1,6 +1,6 @@
 # TunFlow OpenWrt 安装包（0.1.0-alpha.2）
 
-本目录提供 **OpenWrt 25.12.6 x86_64** 可安装的 TunFlow 体验版：一个 `tunflow` 二进制（内嵌 WebUI）+ procd 服务 + UCI 配置 + 卸载清理辅助脚本。Mihomo 内核仍由 TunFlow 在运行时下载、校验和运行，**不是**本软件包的依赖。0.1.0-alpha.2（包 release 2）包含多订阅管理、节点聚合与筛选、手动节点、真实 Mihomo 节点延迟检测、虚拟接口节点模式、运行中切换的节点保护与独立回滚、接口重启、分层诊断和首次使用引导。
+本目录提供 **OpenWrt 25.12.6 x86_64** 可安装的 TunFlow 体验版：一个 `tunflow` 二进制（内嵌 WebUI）+ procd 服务 + UCI 配置 + 卸载清理辅助脚本。Mihomo 内核仍由 TunFlow 在运行时下载、校验和运行，**不是**本软件包的依赖。0.1.0-alpha.2（包 release 3）包含多订阅管理、节点聚合与筛选、手动节点、真实 Mihomo 节点延迟检测、虚拟接口节点模式、运行中更换出口预检、切换与重启期间的流量保护、独立回滚、接口重启、分层诊断和首次使用引导。
 
 > 这是 alpha 体验包，不是正式 Release。当前仅构建 x86_64；管理端只监听回环地址，没有认证，必须通过 SSH 端口转发或受控本机环境访问，不能暴露到 LAN/WAN。
 
@@ -9,7 +9,7 @@
 从 PR 的 GitHub Actions Artifact 下载 `tunflow-openwrt-x86_64-apk`（压缩包内包含 `.apk` 与 `sha256sums`），在路由器上安装：
 
 ```sh
-scp tunflow-0.1.0_alpha2-r2.apk root@<router>:/tmp/
+scp tunflow-0.1.0_alpha2-r3.apk root@<router>:/tmp/
 ssh root@<router>
 apk update
 apk add --allow-untrusted /tmp/tunflow-*.apk
@@ -71,7 +71,8 @@ apk del tunflow
 
 - 仅 x86_64；仅单接口；无多接口、代理组、链式代理、复杂调度、LuCI、认证系统。
 - 订阅只解析 YAML 顶层的 `proxies`，不接管 `rules`、`dns`、`tun` 等系统配置；刷新失败保留上一份节点，删除被接口引用的节点或订阅会被拒绝。
+- 运行中更换出口时，Mihomo 先经候选节点访问下述延迟检测目标，失败后改试 `https://www.cloudflare.com/cdn-cgi/trace`。两者均失败时保留当前出口。切换和接口重启时，原代理流量会短暂阻断。若重启或回滚失败，重新启动接口可恢复代理，点击“停止”可恢复正常路由。
 - 节点延迟检测使用 Mihomo 代理延迟接口，测试目标为 `https://www.gstatic.com/generate_204`，需要路由器能经所选节点访问该地址，并且本机已有已校验的 Mihomo 内核归档。
 - 接口“检测连接”是服务端分层检查；它不能证明指定 LAN 测试设备确实经过了 TUN。实际出网、出口地址变化、TUN 计数和未选中设备隔离必须在真实设备上确认。
 - 管理端保持回环监听，SSH 端口转发是当前推荐访问方式。
-- 本包是 alpha 体验构建，不发布正式 Release。0.1.0-alpha.1 已由负责人完成实际安装验收；0.1.0-alpha.2（包 release 2）的安装、从 alpha.1 升级、真实出网和卸载清理仍需以负责人设备验证为准。
+- 本包是 alpha 体验构建，不发布正式 Release。0.1.0-alpha.1 已由负责人完成实际安装验收；0.1.0-alpha.2（包 release 3）的安装、从 alpha.1 升级、真实出网和卸载清理仍需以负责人设备验证为准。

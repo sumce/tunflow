@@ -212,6 +212,15 @@ func (b linuxBackend) policyFile(spec EngineSpec) string {
 	rules.WriteString("table inet tunflow {\n")
 	rules.WriteString("  chain prerouting {\n")
 	rules.WriteString("    type filter hook prerouting priority mangle; policy accept;\n")
+	writeTrafficSelector(&rules, spec)
+	rules.WriteString("    meta mark set meta mark | 0x1001 comment \"tunflow\"\n")
+	rules.WriteString("  }\n")
+	rules.WriteString("}\n")
+	return rules.String()
+}
+
+// Marking and temporary blocking must select exactly the same traffic.
+func writeTrafficSelector(rules *strings.Builder, spec EngineSpec) {
 	rules.WriteString("    meta nfproto != ipv4 return\n")
 	rules.WriteString("    ip saddr != " + spec.SourceIP + " return\n")
 	if len(spec.ExcludeCIDRs) > 0 {
@@ -219,10 +228,45 @@ func (b linuxBackend) policyFile(spec EngineSpec) string {
 	}
 	rules.WriteString("    ip protocol != tcp return\n")
 	rules.WriteString("    tcp dport 53 return\n")
-	rules.WriteString("    meta mark set meta mark | 0x1001 comment \"tunflow\"\n")
-	rules.WriteString("  }\n")
-	rules.WriteString("}\n")
-	return rules.String()
+}
+
+// Keep the guard outside inet tunflow. Switching removes that table, the
+// policy route and the TUN itself. An exclusive create and the rules are a
+// single nft transaction, so a name collision cannot alter another table.
+func (b linuxBackend) ProtectTraffic(ctx context.Context, spec EngineSpec) error {
+	var rules strings.Builder
+	rules.WriteString("create table inet tunflow_guard\n")
+	rules.WriteString("table inet tunflow_guard {\n  chain prerouting {\n")
+	rules.WriteString("    type filter hook prerouting priority -151; policy accept;\n")
+	writeTrafficSelector(&rules, spec)
+	fmt.Fprintf(&rules, "    drop comment %q\n  }\n}\n", "tunflow-guard:"+spec.InterfaceID)
+	return loadNftFile(ctx, spec.RuntimeDir+"/guard.nft", rules.String())
+}
+
+func (b linuxBackend) ReleaseTraffic(ctx context.Context, interfaceID string) error {
+	// Also used on a fresh start or after a controller crash. Distinguish
+	// absence from an inspection error without parsing localized stderr.
+	tables, err := runCommand(ctx, "nft", "list", "tables", "inet")
+	if err != nil {
+		return fmt.Errorf("inspect transition guard: %w", err)
+	}
+	for _, line := range strings.Split(tables, "\n") {
+		if strings.TrimSpace(line) != "table inet tunflow_guard" {
+			continue
+		}
+		out, err := runCommand(ctx, "nft", "list", "table", "inet", "tunflow_guard")
+		if err != nil {
+			return fmt.Errorf("read transition guard: %w", err)
+		}
+		if !strings.Contains(out, `comment "tunflow-guard:`+interfaceID+`"`) {
+			return errors.New("transition guard belongs to another owner")
+		}
+		if _, err := runCommand(ctx, "nft", "delete", "table", "inet", "tunflow_guard"); err != nil {
+			return fmt.Errorf("release transition guard: %w", err)
+		}
+		break
+	}
+	return nil
 }
 
 func nftTableOwned(output string) bool {
@@ -314,8 +358,11 @@ func (b linuxBackend) InstallPolicy(ctx context.Context, spec EngineSpec) error 
 }
 
 func (b linuxBackend) loadNftPolicy(ctx context.Context, spec EngineSpec) error {
-	policyPath := spec.RuntimeDir + "/policy.nft"
-	if err := os.WriteFile(policyPath, []byte(b.policyFile(spec)), 0o600); err != nil {
+	return loadNftFile(ctx, spec.RuntimeDir+"/policy.nft", b.policyFile(spec))
+}
+
+func loadNftFile(ctx context.Context, policyPath, rules string) error {
+	if err := os.WriteFile(policyPath, []byte(rules), 0o600); err != nil {
 		return fmt.Errorf("write nft policy: %w", err)
 	}
 	defer os.Remove(policyPath)

@@ -246,7 +246,7 @@ export const enUS: Record<MessageKey, string> = {
   'interfaces.detail.hasCredentials': 'Configured',
   'interfaces.detail.noCredentials': 'None',
   'interfaces.form.runningNote':
-    'Saving switches to the new configuration. If starting or verification fails, the Controller tries to restore the previous configuration.',
+    'New exits are checked before switching. Proxy connections may pause briefly while switching or restoring the previous configuration.',
   'interfaces.diagnostics.title': 'Connection and proxy checks',
   'interfaces.diagnostics.description':
     'The Controller checks the engine process, TUN device, policy routing, nftables, firewall4, exit connectivity, and proxy egress separately. Confirm actual web access from the test device as the final step.',
@@ -289,10 +289,12 @@ export const enUS: Record<MessageKey, string> = {
   'interfaces.errorKind.node_not_found': 'The selected node does not exist',
   'interfaces.errorKind.node_in_use': 'The node is in use by an interface',
   'interfaces.errorKind.core_not_prepared': 'Prepare a runnable Mihomo core first',
+  'interfaces.errorKind.exit_unavailable':
+    'The new exit failed its connection check. The current exit is unchanged. Check the node, credentials and network.',
   'interfaces.errorKind.apply_failed_restored':
     'The new configuration failed to start; the previous configuration was restored and is running.',
   'interfaces.errorKind.rollback_failed':
-    'The new configuration failed and the previous configuration could not be restored. The interface is not running; review the last runtime error and try again.',
+    'Switch and rollback failed. Traffic selected for the old proxy is blocked. Retry Start or use Stop to restore normal routing.',
   'interfaces.errorKind.internal_error': 'Controller internal error or runtime start failure',
   'interfaces.errorKind.timeout': 'Operation timed out',
   'interfaces.errorKind.invalid_response': 'Controller returned an unrecognized response',

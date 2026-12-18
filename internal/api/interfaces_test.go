@@ -228,6 +228,7 @@ func TestInterfaceSwitchFailureCodesAreExplicit(t *testing.T) {
 		wantCode int
 		wantBody string
 	}{
+		{name: "preflight", err: iface.ErrExitUnavailable, wantCode: http.StatusConflict, wantBody: "exit_unavailable"},
 		{name: "restored", err: iface.ErrApplyFailed, wantCode: http.StatusConflict, wantBody: "apply_failed_restored"},
 		{name: "rollback failed", err: iface.ErrRollbackFailed, wantCode: http.StatusInternalServerError, wantBody: "rollback_failed"},
 	}

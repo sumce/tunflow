@@ -21,7 +21,7 @@
 从当前 PR 的 GitHub Actions `OpenWrt APK` Artifact 下载 `tunflow-openwrt-x86_64-apk`，其中包含 `.apk` 和 `sha256sums`。在安装了 OpenWrt 25.12.x x86_64 的路由器上：
 
 ```sh
-scp tunflow-0.1.0_alpha2-r2.apk root@<router-management-ip>:/tmp/
+scp tunflow-0.1.0_alpha2-r3.apk root@<router-management-ip>:/tmp/
 ssh root@<router-management-ip>
 cd /tmp
 sha256sum tunflow-*.apk
@@ -177,7 +177,8 @@ TunFlow 只解析顶层 `proxies`，不会导入 `rules`、`dns`、`tun`、`prox
 
 ## 7. 切换节点、停止和重启
 
-- **切换节点**：在接口卡片点击“编辑”，选择另一个节点，点击“保存并应用”。成功后，测试设备的新连接应使用新出口；切换失败时 UI 会显示是否恢复了旧配置。
+- **切换节点**：在接口卡片点击“编辑”，选择另一个节点，点击“保存并应用”。运行中更换出口会先用候选节点访问 `https://www.gstatic.com/generate_204`，失败后尝试 `https://www.cloudflare.com/cdn-cgi/trace`。两者都失败时保持原配置，页面提示新出口未通过检测。成功切换后请确认测试设备的新连接使用新出口。
+- **切换或接口重启期间**，原本应代理的 IPv4 TCP 连接可能短暂中断。重启或回滚失败时，保护规则会继续阻断这部分流量。排除故障后点击“启动”，或点击“停止”明确恢复原路。此保护不覆盖整机重启的开机阶段。
 - **停止接口**：点击“停止”。Controller 会停止 Mihomo，并清理该接口的 TUN、策略路由、nftables 和 firewall4 放行规则。测试设备的新连接应回到 OpenWrt 正常网络路径；可再次用出口查询地址确认。
 - **重启接口**：点击“重启”，以当前保存的配置重新构建引擎和网络规则。重启后再次先看“检测连接”。
 - **重启路由器**：`/etc/init.d/tunflow` 应已启用；开机后服务会自动恢复运行中的接口。重启后从 SSH 检查：

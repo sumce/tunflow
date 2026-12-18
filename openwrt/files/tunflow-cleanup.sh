@@ -32,6 +32,11 @@ if nft list table inet tunflow 2>/dev/null | grep -q 'comment "tunflow"'; then
 	nft delete table inet tunflow 2>/dev/null
 fi
 
+# An interrupted transition can leave this separate table without a TUN.
+if nft list table inet tunflow_guard 2>/dev/null | grep -Eq 'comment "tunflow-guard:if_[0-9a-f]{16}"'; then
+	nft delete table inet tunflow_guard 2>/dev/null
+fi
+
 # Remove only the exact policy rule installed by TunFlow.
 ip -4 rule del fwmark 0x1001/0x1001 lookup 2001 pref 9000 2>/dev/null
 

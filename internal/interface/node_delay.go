@@ -73,6 +73,12 @@ func (m *Manager) TestNodeDelay(ctx context.Context, node subscription.Node) (in
 	binaryPath := m.coreBinaryPath(version)
 	m.mu.Unlock()
 
+	return m.probeNode(ctx, binaryPath, node, false)
+}
+
+// probeNode does not acquire m.mu. A switch already holds the mutation lock
+// and uses the same core as the running interface, not the newest download.
+func (m *Manager) probeNode(ctx context.Context, binaryPath string, node subscription.Node, preflight bool) (int, error) {
 	delayRoot := filepath.Join(m.runtimeDir, "node-delay")
 	if err := os.MkdirAll(delayRoot, 0o700); err != nil {
 		return 0, fmt.Errorf("%w: create probe directory: %v", subscription.ErrDelayFailed, err)
@@ -100,6 +106,7 @@ func (m *Manager) TestNodeDelay(ctx context.Context, node subscription.Node) (in
 		Secret:      secret,
 		ProxyName:   "tf-probe-proxy",
 		ProxyGroup:  "TF-Probe",
+		Preflight:   preflight,
 	}
 	if err := writeDelayConfig(spec, node); err != nil {
 		return 0, err
@@ -150,7 +157,7 @@ func writeDelayConfig(spec DelaySpec, node subscription.Node) error {
 	proxy["name"] = spec.ProxyName
 	config := map[string]any{
 		"mode":                "rule",
-		"log-level":           "error",
+		"log-level":           "silent",
 		"ipv6":                false,
 		"allow-lan":           false,
 		"mixed-port":          0,

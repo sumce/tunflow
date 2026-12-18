@@ -121,6 +121,7 @@ test('interface errors map new node codes strictly', async (t) => {
   const cases = [
     [404, 'node_not_found', 'node_not_found'],
     [409, 'node_in_use', 'node_in_use'],
+    [409, 'exit_unavailable', 'exit_unavailable'],
     [409, 'apply_failed_restored', 'apply_failed_restored'],
     [500, 'rollback_failed', 'rollback_failed'],
     [404, 'interface_not_found', 'interface_not_found'],

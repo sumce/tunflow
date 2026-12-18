@@ -541,8 +541,6 @@ export const zhCN = {
   'canvas.manualChoice': "指定成员",
   'canvas.members': "成员",
   'canvas.groupMemberCount': "{count} 个成员",
-  'canvas.expandMembers': "展开成员",
-  'canvas.collapseMembers': "收起成员",
   'canvas.current': "内核当前选择",
   'canvas.perConnection': "按连接分配",
   'canvas.unknown': "未探测",

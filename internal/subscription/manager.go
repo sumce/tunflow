@@ -296,6 +296,7 @@ func (m *Manager) Delete(ctx context.Context, id string) error {
 				SELECT 1 FROM interfaces i
 				WHERE i.exit_mode = 'node' AND i.node_id = ns.node_id
 			)
+			OR EXISTS (SELECT 1 FROM policy_nodes p WHERE p.node_id = ns.node_id)
 			OR EXISTS (
 				SELECT 1 FROM node_guards g WHERE g.node_id = ns.node_id
 			)
@@ -311,6 +312,7 @@ func (m *Manager) Delete(ctx context.Context, id string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM nodes
 		WHERE NOT EXISTS (SELECT 1 FROM node_sources ns WHERE ns.node_id = nodes.id)
 		  AND NOT EXISTS (SELECT 1 FROM interfaces i WHERE i.exit_mode = 'node' AND i.node_id = nodes.id)
+		  AND NOT EXISTS (SELECT 1 FROM policy_nodes p WHERE p.node_id = nodes.id)
 		  AND NOT EXISTS (SELECT 1 FROM node_guards g WHERE g.node_id = nodes.id)`); err != nil {
 		return fmt.Errorf("subscription: remove orphan nodes: %w", err)
 	}
@@ -435,6 +437,7 @@ func (m *Manager) replaceSourceNodes(ctx context.Context, subscriptionID string,
 	if _, err := tx.ExecContext(ctx, `DELETE FROM nodes
 		WHERE NOT EXISTS (SELECT 1 FROM node_sources ns WHERE ns.node_id = nodes.id)
 		  AND NOT EXISTS (SELECT 1 FROM interfaces i WHERE i.exit_mode = 'node' AND i.node_id = nodes.id)
+		  AND NOT EXISTS (SELECT 1 FROM policy_nodes p WHERE p.node_id = nodes.id)
 		  AND NOT EXISTS (SELECT 1 FROM node_guards g WHERE g.node_id = nodes.id)`); err != nil {
 		return fmt.Errorf("subscription: remove orphan nodes: %w", err)
 	}

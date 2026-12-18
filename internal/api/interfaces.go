@@ -29,6 +29,9 @@ type InterfaceService interface {
 }
 
 type InterfaceResponse struct {
+	LogicalName    string `json:"logicalName,omitempty"`
+	Revision       int64  `json:"revision"`
+	RuleCount      int    `json:"ruleCount"`
 	ID             string `json:"id"`
 	Name           string `json:"name"`
 	SourceIP       string `json:"sourceIp"`
@@ -76,7 +79,7 @@ type prepareRuntimeRequest struct {
 
 func newInterfaceResponse(item iface.Interface) InterfaceResponse {
 	return InterfaceResponse{
-		ID: item.ID, Name: item.Name, SourceIP: item.SourceIP,
+		ID: item.ID, Name: item.Name, SourceIP: item.SourceIP, LogicalName: item.LogicalName, Revision: item.Revision, RuleCount: item.RuleCount,
 		ExitMode: item.ExitMode, NodeID: item.NodeID, NodeName: item.NodeName,
 		Socks5Host: item.Socks5Host, Socks5Port: item.Socks5Port,
 		HasCredentials: item.HasCredentials, State: item.State,
@@ -142,12 +145,12 @@ func (h *handler) handleCreateInterface(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "invalid_request", Message: "invalid interface request body"})
 		return
 	}
-	if req.Name == nil || req.SourceIP == nil {
-		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "invalid_request", Message: "name, sourceIp and an exit configuration are required"})
+	if req.Name == nil {
+		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "invalid_request", Message: "name is required"})
 		return
 	}
 	item, err := h.interfaces.Create(r.Context(), iface.CreateRequest{
-		Name: *req.Name, SourceIP: *req.SourceIP, ExitMode: valueOrEmpty(req.ExitMode), NodeID: valueOrEmpty(req.NodeID),
+		Name: *req.Name, SourceIP: valueOrEmpty(req.SourceIP), ExitMode: valueOrEmpty(req.ExitMode), NodeID: valueOrEmpty(req.NodeID),
 		Socks5Host: valueOrEmpty(req.Socks5Host), Socks5Port: valueOrInt(req.Socks5Port),
 		Socks5Username: valueOrEmpty(req.Socks5Username), Socks5Password: valueOrEmpty(req.Socks5Password),
 	})
@@ -299,12 +302,18 @@ func (h *handler) handlePrepareRuntime(w http.ResponseWriter, r *http.Request) {
 
 func writeInterfaceError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, iface.ErrStalePolicy):
+		writeJSON(w, 409, ErrorResponse{Error: "stale_policy", Message: "the saved draft has changed"})
+	case errors.Is(err, iface.ErrNativeNotReady):
+		writeJSON(w, 409, ErrorResponse{Error: "native_not_ready", Message: "check the TUN device, UCI and netifd status"})
+	case errors.Is(err, iface.ErrInvalidPolicy):
+		writeJSON(w, 409, ErrorResponse{Error: "invalid_policy", Message: "validate and apply a complete policy first"})
 	case errors.Is(err, iface.ErrInvalid):
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "invalid_request", Message: err.Error()})
 	case errors.Is(err, iface.ErrNotFound):
 		writeInterfaceNotFound(w)
 	case errors.Is(err, iface.ErrExists):
-		writeJSON(w, http.StatusConflict, ErrorResponse{Error: "interface_exists", Message: "only one interface is supported in this MVP"})
+		writeJSON(w, http.StatusConflict, ErrorResponse{Error: "interface_exists", Message: "interface name or legacy binding already exists"})
 	case errors.Is(err, iface.ErrCoreNotReady):
 		writeJSON(w, http.StatusConflict, ErrorResponse{Error: "core_not_prepared", Message: "prepare a verified Mihomo core first"})
 	case errors.Is(err, iface.ErrExitUnavailable):

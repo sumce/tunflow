@@ -22,6 +22,7 @@ const (
 
 	ExitModeSocks5 = "socks5"
 	ExitModeNode   = "node"
+	ExitModePolicy = "policy"
 )
 
 const (
@@ -66,6 +67,9 @@ var (
 // runtime state. Socks5Username/Socks5Password are intentionally excluded from
 // JSON; API responses use HasCredentials instead.
 type Interface struct {
+	LogicalName    string    `json:"logicalName,omitempty"`
+	Revision       int64     `json:"revision,omitempty"`
+	RuleCount      int       `json:"ruleCount,omitempty"`
 	ID             string    `json:"id"`
 	Name           string    `json:"name"`
 	SourceIP       string    `json:"sourceIp"`

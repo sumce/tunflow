@@ -28,7 +28,7 @@ export function SidebarNav({ onNavigate }: SidebarNavProps) {
                 return (
                   <li key={item.path}>
                     <NavLink
-                      to={item.path}
+                      to={item.path} title={t(item.labelKey)} aria-label={t(item.labelKey)}
                       end={item.path === '/'}
                       onClick={onNavigate}
                       className={({ isActive }) =>

@@ -33,10 +33,10 @@ export const NAV_GROUPS: readonly NavGroup[] = [
 
 export const NAV_ITEMS: readonly NavItem[] = [
   { path: '/', labelKey: 'nav.overview', icon: LayoutDashboard, group: 'workspace' },
+  { path: '/topology', labelKey: 'nav.topology', icon: Workflow, group: 'network' },
   { path: '/interfaces', labelKey: 'nav.interfaces', icon: Network, group: 'network' },
   { path: '/subscriptions', labelKey: 'nav.subscriptions', icon: Rss, group: 'network' },
   { path: '/nodes', labelKey: 'nav.nodes', icon: Waypoints, group: 'network' },
-  { path: '/topology', labelKey: 'nav.topology', icon: Workflow, group: 'network' },
   { path: '/diagnostics', labelKey: 'nav.diagnostics', icon: Activity, group: 'operations' },
   { path: '/cores', labelKey: 'nav.cores', icon: Cpu, group: 'operations' },
   { path: '/settings', labelKey: 'nav.settings', icon: Settings, group: 'operations' },

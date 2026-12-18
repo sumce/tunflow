@@ -65,7 +65,7 @@ const MODULES: readonly ModuleCardConfig[] = [
     icon: Workflow,
     titleKey: 'module.topology.title',
     descriptionKey: 'module.topology.description',
-    status: 'preview',
+    status: 'ready',
     tone: 'indigo',
   },
   {

@@ -4,7 +4,7 @@
 >
 > 只让一台指定测试设备经过 OpenWrt，其他设备保持原网络路径。
 
-**本页只适用于 alpha.2 的单来源试用模式。** 「测试设备」填写客户端 IPv4，用来限制本次试用的作用范围。当前 TUN 会出现在 LuCI「设备」中，尚未注册成 LuCI「接口」里的逻辑出口。未来的[画布编排](canvas.md)将由 OpenWrt 选择哪些流量进入接口。
+**本页只适用于 alpha.2 的单来源试用模式。** 「测试设备」填写客户端 IPv4，用来限制本次试用的作用范围。使用原生逻辑接口请在安装后转到[画布编排](canvas.md)，由 OpenWrt 选择入口。旧流程可从「虚拟接口」中选择「添加单来源兼容接口」。
 
 以下步骤覆盖安装、导入节点、启动与验证、切换、恢复和卸载。示例地址需按本地环境替换。
 
@@ -21,24 +21,24 @@
 
 ## 1. 安装或升级 OpenWrt APK
 
-在 [OpenWrt APK 构建记录](https://github.com/sumce/tunflow/actions/workflows/openwrt-apk.yml) 中选择对应版本的成功构建，下载并解压 `tunflow-openwrt-x86_64-apk`，得到 `.apk` 和 `sha256sums`。以下以 r5 为例。在管理电脑上将 `router.example.invalid` 替换为实际管理地址，上传文件并登录路由器。
+在 [OpenWrt APK 构建记录](https://github.com/sumce/tunflow/actions/workflows/openwrt-apk.yml) 中选择对应版本的成功构建，下载并解压 `tunflow-openwrt-x86_64-apk`，得到 `.apk` 和 `sha256sums`。以下以 r6 为例。在管理电脑上将 `router.example.invalid` 替换为实际管理地址，上传文件并登录路由器。
 
 ```sh
-scp tunflow-0.1.0_alpha2-r5.apk root@router.example.invalid:/tmp/
+scp tunflow-0.1.0_alpha2-r6.apk root@router.example.invalid:/tmp/
 ssh root@router.example.invalid
 ```
 
 在路由器上计算包的 SHA-256，与构建产物中 `sha256sums` 的对应行核对。
 
 ```sh
-sha256sum /tmp/tunflow-0.1.0_alpha2-r5.apk
+sha256sum /tmp/tunflow-0.1.0_alpha2-r6.apk
 ```
 
 仅在确认构建来源可信且摘要相同后安装。`--allow-untrusted` 允许安装此体验包，摘要检查不能代替来源验证。
 
 ```sh
 apk update
-apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r5.apk
+apk add --allow-untrusted /tmp/tunflow-0.1.0_alpha2-r6.apk
 ```
 
 软件包从 OpenWrt 软件源解析 `kmod-tun`、`ip-full`、`firewall4` 和 `ca-bundle`。Mihomo 内核由 TunFlow 在 WebUI 中下载和校验。

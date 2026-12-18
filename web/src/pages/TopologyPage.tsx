@@ -1,96 +1,169 @@
-import { Check, Info, Route, Workflow } from 'lucide-react'
-import type { MessageKey } from '../i18n'
+import * as Dialog from '@radix-ui/react-dialog'
+import { Network, Plus, X } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { PolicyEditor } from '../components/topology/PolicyEditor'
 import { useI18n } from '../i18n/useI18n'
-import { SchematicFlow } from '../components/topology/SchematicFlow'
-import { Badge } from '../components/ui/Badge'
-import { IconTile } from '../components/ui/IconTile'
-import { PageHeader } from '../components/ui/PageHeader'
-import { Panel } from '../components/ui/Panel'
+import {
+  createInterface,
+  fetchInterfaces,
+  InterfaceApiError,
+  type VirtualInterface,
+} from '../lib/interfaces'
+import { fetchNodes, type ProxyNode } from '../lib/nodes'
 
-const PLAN_KEYS: readonly MessageKey[] = [
-  'topology.plan.1',
-  'topology.plan.2',
-  'topology.plan.3',
-]
+let lastInterface = ''
 
 export function TopologyPage() {
   const { t } = useI18n()
+  const [params, setParams] = useSearchParams()
+  const [items, setItems] = useState<VirtualInterface[]>([])
+  const [library, setLibrary] = useState<ProxyNode[]>([])
+  const [loading, setLoading] = useState(true)
+  const [failed, setFailed] = useState(false)
+  const [creating, setCreating] = useState(params.has('create'))
+  const [name, setName] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const reload = useCallback(async () => {
+    try {
+      const [interfaces, nodes] = await Promise.all([fetchInterfaces(), fetchNodes()])
+      setItems(interfaces.filter((i) => i.exitMode === 'policy'))
+      setLibrary(nodes)
+      setFailed(false)
+    } catch {
+      setFailed(true)
+    } finally {
+      setLoading(false)
+    }
+  }, [])
 
+  useEffect(() => {
+    const timer = window.setTimeout(reload, 0)
+    return () => window.clearTimeout(timer)
+  }, [reload])
+  const item = items.find((i) => i.id === (params.get('interface') || lastInterface)) ?? items[0]
+  const choose = (id: string) => {
+    lastInterface = id
+    setParams({ interface: id }, { replace: true })
+  }
+
+  const create = async () => {
+    setSaving(true)
+    setError('')
+    try {
+      const next = await createInterface({ name: name.trim(), exitMode: 'policy' })
+      setItems((list) => [...list, next])
+      choose(next.id)
+      setCreating(false)
+      setName('')
+    } catch (e) {
+      setError(
+        t(
+          e instanceof InterfaceApiError && e.kind === 'interface_exists'
+            ? 'canvas.duplicate_name'
+            : e instanceof InterfaceApiError && e.kind === 'invalid_request'
+              ? 'canvas.invalid_name'
+              : 'canvas.error',
+        ),
+      )
+    } finally {
+      setSaving(false)
+    }
+  }
+  const open = () => {
+    setError('')
+    setCreating(true)
+  }
   return (
-    <div className="animate-fade-in space-y-8">
-      <PageHeader
-        eyebrow={t('topology.eyebrow')}
-        title={t('nav.topology')}
-        description={t('topology.description')}
-        actions={
-          <Badge tone="indigo">
-            <Workflow className="h-3.5 w-3.5" aria-hidden="true" />
-            {t('topology.canvas.badge')}
-          </Badge>
-        }
-      />
-
-      <Panel role="note" className="border-indigo/25 bg-indigo-soft p-5 sm:p-6">
-        <div className="flex items-start gap-3.5">
-          <IconTile icon={Info} tone="indigo" size="md" />
-          <div className="space-y-1.5">
-            <h2 className="text-sm font-semibold tracking-tight text-foreground">
-              {t('topology.notice.title')}
-            </h2>
-            <p className="max-w-3xl text-sm leading-6 text-muted">{t('topology.notice.body')}</p>
-          </div>
+    <>
+      {item ? (
+        <PolicyEditor key={item.id} {...{ item, library, items, choose, reload }} create={open} />
+      ) : (
+        <div className="tf-board tf-empty">
+          {loading ? (
+            t('common.loading')
+          ) : failed ? (
+            <>
+              <p role="alert">{t('canvas.error')}</p>
+              <button className="tf-tool" onClick={reload}>
+                {t('canvas.retry')}
+              </button>
+            </>
+          ) : (
+            <>
+              <Network size={36} strokeWidth={1.5} />
+              <h2>{t('canvas.empty')}</h2>
+              <p>{t('canvas.emptyHint')}</p>
+              <button className="tf-tool primary" onClick={open}>
+                <Plus size={16} />
+                {t('canvas.new')}
+              </button>
+              {!library.length && <Link to="/nodes">{t('canvas.addNode')}</Link>}
+            </>
+          )}
         </div>
-      </Panel>
-
-      <Panel className="overflow-hidden">
-        <div className="flex flex-col gap-2 border-b border-border/70 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-semibold tracking-tight text-foreground">
-                {t('topology.canvas.title')}
-              </h2>
-              <Badge tone="indigo">{t('topology.canvas.badge')}</Badge>
+      )}
+      <Dialog.Root
+        open={creating}
+        onOpenChange={(v) => {
+          if (!saving) {
+            setCreating(v)
+            if (!v && params.has('create')) setParams({}, { replace: true })
+          }
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-950/35" />
+          <Dialog.Content
+            className="tf-create"
+            onCloseAutoFocus={(e) => {
+              e.preventDefault()
+              document
+                .querySelector<HTMLButtonElement>('[data-new-interface], .tf-empty button')
+                ?.focus()
+            }}
+          >
+            <div className="flex items-center justify-between">
+              <Dialog.Title>{t('canvas.new')}</Dialog.Title>
+              <Dialog.Close className="tf-tool" aria-label={t('canvas.close')}>
+                <X size={18} />
+              </Dialog.Close>
             </div>
-            <p className="text-sm text-muted">{t('topology.canvas.description')}</p>
-          </div>
-        </div>
-
-        <div className="tf-flow h-[600px] w-full sm:h-[480px]">
-          <SchematicFlow />
-        </div>
-
-        <div className="flex items-start gap-2 border-t border-border/70 px-5 py-3 text-[11px] leading-5 text-faint sm:px-6">
-          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          {t('topology.canvas.hint')}
-        </div>
-      </Panel>
-
-      <Panel className="p-5 sm:p-6">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
-          <IconTile icon={Route} tone="accent" size="lg" />
-          <div className="min-w-0 flex-1 space-y-4">
-            <div className="space-y-1">
-              <h2 className="text-base font-semibold tracking-tight text-foreground">
-                {t('topology.plan.title')}
-              </h2>
-              <p className="text-sm text-muted">{t('topology.plan.description')}</p>
-            </div>
-            <ul className="grid gap-3 sm:grid-cols-2">
-              {PLAN_KEYS.map((key) => (
-                <li key={key} className="flex items-start gap-3">
-                  <span
-                    className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent-strong"
-                    aria-hidden="true"
-                  >
-                    <Check className="h-3 w-3" />
-                  </span>
-                  <span className="text-sm leading-6 text-foreground/90">{t(key)}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      </Panel>
-    </div>
+            <Dialog.Description>{t('canvas.emptyHint')}</Dialog.Description>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                void create()
+              }}
+            >
+              <label>
+                {t('interfaces.name')}
+                <input
+                  autoFocus
+                  required
+                  maxLength={48}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                />
+              </label>
+              {error && (
+                <p role="alert" className="text-danger">
+                  {error}
+                </p>
+              )}
+              <div className="flex justify-end gap-2">
+                <Dialog.Close className="tf-tool" type="button">
+                  {t('canvas.cancel')}
+                </Dialog.Close>
+                <button className="tf-tool primary" type="submit" disabled={!name.trim() || saving}>
+                  {t('canvas.create')}
+                </button>
+              </div>
+            </form>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </>
   )
 }

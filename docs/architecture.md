@@ -8,7 +8,7 @@
 
 TunFlow 为 OpenWrt 提供可单独管理的虚拟出口。用户在画布上决定每个接口内部的流量去向，OpenWrt 管理哪些流量进入该接口。管理面使用 Go 单二进制、SQLite 和内嵌 WebUI。数据面采用 TUN Only，默认内核为 Mihomo，独立于 OpenClash。内核由 TunFlow 下载和校验，路由器无需 Node.js、Docker 或外部数据库。
 
-本文以目标架构描述组件关系。**alpha.2 仅有单接口、单来源 IPv4 TCP 和单出口**，切换事务见第 5.1 节。多接口调度、可执行画布与 netifd 逻辑接口仍待实现。
+原生接口通过共享引擎、具名 TUN 与 netifd 提供可编排出口，验证见 [Spike 005](spikes/005-canvas.md)。旧单来源接口保留独立兼容路径，切换事务见第 5.1 节。
 
 ## 2. 核心概念
 
@@ -112,7 +112,7 @@ React、TypeScript 和 Vite 构建 WebUI，使用 Tailwind CSS、Radix UI、Luci
 
 ### 网络适配
 
-管理 TUN 设备与 OpenWrt 逻辑接口的映射，监听 netifd 和 ubus 事件。只对自有资源执行幂等创建、修复和清理，冲突时返回错误。alpha.2 的单来源路由与 fw4 放行保留在兼容路径。选择来源 IP 作为接口内部的规则时，必须能在 TUN 上看到未经源地址转换的客户端地址。
+管理 TUN 设备与 OpenWrt 逻辑接口的映射，通过 ubus 复核 netifd 状态。只对自有资源执行幂等创建、修复和清理，冲突时返回错误。alpha.2 的单来源路由与 fw4 放行保留在兼容路径。选择来源 IP 作为接口内部的规则时，必须能在 TUN 上看到未经源地址转换的客户端地址。
 
 ### 存储
 

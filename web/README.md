@@ -2,11 +2,7 @@
 
 TunFlow 的 Web 管理界面：面向 OpenWrt 的多虚拟接口代理管理与网络编排平台的控制台。本目录是独立的 Vite 前端工程，构建产物位于 `web/dist`，由 Go Controller 通过 `embed` 嵌入为单二进制静态资源。
 
-> 当前阶段：**0.1.0-alpha.2 前端**。WebUI 支持主题和语言偏好、Controller 健康检查、首次使用引导、虚拟接口（SOCKS5 或节点出口、重启、连接检测与切换失败提示）、多订阅导入/刷新/编辑、节点聚合/筛选/手动添加/延迟检测（含超时与不可用区分），以及内核版本查询、下载/校验、工件查看和真实运行状态。监控诊断仍为明确标注的“规划中”页面；网络编排页只包含明确标注的静态架构示意图。界面**不展示任何模拟的接口、订阅、节点或流量数据**。
-
-## 下一次交付
-
-按[界面设计规范](../DESIGN.md)和[画布交互与验收](../docs/canvas.md)实现 `/topology`。复用 React Flow，读取真实接口与节点，支持改接、保存草稿和应用。画布与属性栏编辑同一份策略。后文静态示意图的描述仅记录 alpha.2 现状。
+按[界面设计规范](../DESIGN.md)和[画布交互与验收](../docs/canvas.md)实现 `/topology`。复用 React Flow，读取真实接口与节点。画布与属性栏编辑同一份策略。
 
 ## 技术栈
 
@@ -55,16 +51,16 @@ npm.cmd run dev
 | 路由 | 页面 | 当前状态 |
 | --- | --- | --- |
 | `/` | 概览 | **可用**：Controller 健康检查（真实 `/api/v1/health` 响应）、首次使用引导（真实内核/订阅/节点/接口状态）、模块入口 |
-| `/interfaces` | 虚拟接口 | **可用**：单接口生命周期、SOCKS5 或真实节点出口、启动/停止/重启/删除、运行中切换失败提示、分层连接与代理出网检测 |
+| `/interfaces` | 虚拟接口 | **可用**：原生接口与单来源兼容接口生命周期、SOCKS5 或真实节点出口、启动/停止/重启/删除、运行中切换失败提示、分层连接与代理出网检测 |
 | `/subscriptions` | 订阅 | **可用**：HTTPS/本地 YAML 导入、刷新、编辑、删除、脱敏来源与更新状态 |
 | `/nodes` | 节点 | **可用**：节点搜索/协议/来源筛选、手动节点、真实 Mihomo 延迟检测；代理组/策略仍规划中 |
-| `/topology` | 网络编排 | **示意预览**：明确标注的 React Flow 静态架构示意图（非真实拓扑） |
+| `/topology` | 网络编排 | **可用**　规则、真实节点、草稿、校验、应用与恢复 |
 | `/diagnostics` | 监控诊断 | 规划中：同上 |
 | `/cores` | 内核管理 | **可用**：查询 Linux 发布版本与 SHA-256；点击“下载”后由 Controller 下载并校验压缩包，展示实时进度、取消/重试与已校验工件；准备运行时并显示内核真实运行状态 |
 | `/settings` | 设置 | **可用**：主题（浅色/深色/跟随系统）、语言（简体中文/English）、版本与项目信息 |
 | `*` | 404 | 未匹配路径提示，可返回概览 |
 
-导航分组：工作台（概览）、网络（虚拟接口、订阅、节点与策略、网络编排）、运维（监控诊断、内核管理、设置）。桌面端为固定侧边栏，移动端为 Radix Dialog 抽屉（焦点陷阱、Esc 关闭、点击链接后自动关闭）。
+导航分组：工作台（概览）、网络（虚拟接口、订阅、节点与策略、网络编排）、运维（监控诊断、内核管理、设置）。桌面端为可折叠侧边栏，移动端为 Radix Dialog 抽屉（焦点陷阱、Esc 关闭、点击链接后自动关闭）。
 
 ## 目录结构
 
@@ -88,7 +84,7 @@ web/
 │   │   ├── interfaces/          # 接口诊断检查面板
 │   │   ├── overview/            # 首次使用引导
 │   │   ├── health/              # ControllerHealthCard、ControllerStatusBadge
-│   │   ├── topology/            # SchematicFlow（React Flow 自定义节点与静态边）
+│   │   ├── topology/            # PolicyEditor、PolicyFlow 与 Inspector
 │   │   └── pages/               # PlannedModulePage（规划中模块的诚实占位模板）
 │   └── pages/                   # 各路由页面
 ├── .oxlintrc.json               # oxlint 配置（react / typescript / oxc 插件）
@@ -138,12 +134,9 @@ web/
 - 失败任务的 `errorCode`（含 `interrupted`、`checksum_mismatch`、`disk_full` 等）映射为中英文文案，未知码使用兜底文案，不直接显示原始代码。进度按 `bytesDownloaded`/`bytesTotal` 格式化展示；`bytesTotal` 为 `null` 时显示不确定进度与已下载字节，不伪造百分比。`aria-live` 区域只播报任务阶段变化。
 - 安装、激活、切换与回滚不在本阶段范围。
 
-### 网络编排（示意图）
+### 网络编排
 
-- `/topology` 使用 `@xyflow/react` 渲染固定的架构关系：`LAN 设备 → nftables 分类 → 策略路由 → TUN 设备 → Mihomo TUN Listener → 出口策略 → 上游节点 / DIRECT`。
-- 页面顶部、画布标题与徽标均明确标注“示意图 / 静态示意图 / 非实时拓扑”，并说明节点与连线不代表 Controller 的实际接口、路由或节点状态；页面底部列出真实拓扑的接入计划。
-- 节点位置固定、不可拖拽/连接/选择；支持缩放与平移（滚轮不劫持页面滚动）。桌面端为两行蛇形布局，窄屏（`< 640px`）自动切换为纵向排列以保持可读。
-- Topology 页面及其 React Flow 依赖通过 `React.lazy` 懒加载，不进入首屏主包。
+`PolicyEditor` 读取 `/interfaces/{id}/policy`，`PolicyFlow` 从策略和布局派生连线，`Inspector` 提供键盘和触屏操作。拖动图块不改变规则顺序。校验、保存和应用使用版本检查。真实控制器联调见 [Spike 005](../docs/spikes/005-canvas.md)。
 
 ### ECharts
 

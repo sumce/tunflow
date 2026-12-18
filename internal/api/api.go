@@ -199,6 +199,10 @@ func Mount(r chi.Router, cfg Config) {
 		api.Post("/v1/interfaces/{id}/stop", h.handleStopInterface)
 		api.Post("/v1/interfaces/{id}/restart", h.handleRestartInterface)
 		api.Get("/v1/interfaces/{id}/diagnostics", h.handleDiagnoseInterface)
+		api.Get("/v1/interfaces/{id}/policy", h.handlePolicy)
+		api.Put("/v1/interfaces/{id}/policy", h.handlePolicy)
+		api.Post("/v1/interfaces/{id}/policy/validate", h.handlePolicy)
+		api.Post("/v1/interfaces/{id}/policy/apply", h.handlePolicy)
 		api.Get("/v1/subscriptions", h.handleListSubscriptions)
 		api.Post("/v1/subscriptions", h.handleCreateSubscription)
 		api.Get("/v1/subscriptions/{id}", h.handleGetSubscription)
@@ -421,6 +425,12 @@ func allowedMethods(path string) string {
 	if rest, ok := strings.CutPrefix(path, "/api/v1/interfaces/"); ok && rest != "" {
 		if id, action, isAction := strings.Cut(rest, "/"); isAction {
 			if (action == "start" || action == "stop" || action == "restart") && id != "" {
+				return http.MethodPost
+			}
+			if action == "policy" && id != "" {
+				return http.MethodGet + ", " + http.MethodPut
+			}
+			if (action == "policy/validate" || action == "policy/apply") && id != "" {
 				return http.MethodPost
 			}
 			if action == "diagnostics" && id != "" {

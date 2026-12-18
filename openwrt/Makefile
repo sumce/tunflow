@@ -20,7 +20,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=tunflow
 PKG_VERSION:=0.1.0_alpha2
-PKG_RELEASE:=5
+PKG_RELEASE:=6
 TUNFLOW_VERSION:=0.1.0-alpha.2
 
 PKG_LICENSE:=MIT
@@ -40,17 +40,16 @@ TUNFLOW_GO?=go
 define Package/tunflow
   SECTION:=net
   CATEGORY:=Network
-  TITLE:=TunFlow single-interface TUN proxy manager
+  TITLE:=TunFlow visual TUN interface and proxy manager
   URL:=https://github.com/sumce/tunflow
   DEPENDS:=+ca-bundle +firewall4 +ip-full +kmod-tun
 endef
 
 define Package/tunflow/description
-  TunFlow is a single-interface TUN proxy manager for OpenWrt. It downloads,
-  verifies and runs the Mihomo core itself, manages subscriptions and
-  subscription/manual proxy nodes, and routes one IPv4 TCP LAN source through
-  the selected Mihomo node while keeping policy routing and nftables rules
-  under its own ownership. The Controller listens on loopback only.
+  TunFlow manages Mihomo, subscriptions and proxy nodes. Each native TUN
+  interface has its own ordered IPv4 rules and default proxy. OpenWrt selects
+  ingress. Existing single-source IPv4 TCP configurations keep their scope.
+  The Controller listens on loopback only.
 endef
 
 define Package/tunflow/conffiles

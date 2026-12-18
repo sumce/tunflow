@@ -105,32 +105,3 @@ func requestDelay(ctx context.Context, client *http.Client, baseURL string, spec
 	}
 	return *payload.Delay, nil
 }
-
-func waitForDelayAPI(ctx context.Context, handle *processHandle, client *http.Client, baseURL, secret string) error {
-	readyCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		request, err := http.NewRequestWithContext(readyCtx, http.MethodGet, baseURL+"/version", nil)
-		if err != nil {
-			return fmt.Errorf("build probe readiness request")
-		}
-		request.Header.Set("Authorization", "Bearer "+secret)
-		response, err := client.Do(request)
-		if err == nil {
-			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
-			_ = response.Body.Close()
-			if response.StatusCode == http.StatusOK {
-				return nil
-			}
-		}
-		select {
-		case <-readyCtx.Done():
-			return fmt.Errorf("probe engine did not become ready")
-		case <-handle.Done():
-			return fmt.Errorf("probe engine exited before becoming ready")
-		case <-ticker.C:
-		}
-	}
-}

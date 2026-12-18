@@ -7,9 +7,8 @@ info:
     Initial TunFlow Controller contract for the development baseline.
 
     The API is versioned under `/api/v1` and is served on the local loopback
-    interface by default. Authentication, kernel activation and rollback,
-    topology orchestration and monitoring endpoints will be added as those
-    modules are implemented. Core release resolution is available under
+    interface by default. Cross-origin writes are rejected. Interface policy drafts,
+    validation and activation are served under /interfaces/{id}/policy. Core release resolution is available under
     `/api/v1/core/releases/resolve`, archive download/verification under
     `/api/v1/core/downloads` and `/api/v1/core/artifacts`, runtime preparation
     under `/api/v1/core/runtime`, the M1 MVP interface lifecycle, guarded
@@ -468,20 +467,20 @@ paths:
       tags:
         - Interfaces
       operationId: createInterface
-      summary: Create the M1 MVP virtual interface
+      summary: Create a stopped virtual interface
       description: |
-        Creates the single supported virtual interface. A verified prepared
-        Mihomo runtime is required. `exitMode=socks5` (the default) needs
-        `socks5Host` and `socks5Port`; `exitMode=node` needs `nodeId` from the
-        node catalog and omits SOCKS5 fields. SOCKS5 credentials and node
-        configuration are stored only in the private SQLite database and are
-        never returned by the API. Same-origin write protection applies.
+        Supply a name to create a native policy draft with no ingress selection.
+        An optional nodeId seeds its default. Apply the draft before starting.
+        Legacy sourceIp requests keep the single-source IPv4 TCP mode and need
+        a prepared core. Credentials never appear in responses.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/InterfaceRequest"
+              oneOf:
+                - $ref: "#/components/schemas/NativeInterfaceRequest"
+                - $ref: "#/components/schemas/InterfaceRequest"
       responses:
         "201":
           description: Interface created
@@ -538,9 +537,9 @@ paths:
       tags:
         - Interfaces
       operationId: updateInterface
-      summary: Update and apply a virtual interface
+      summary: Update a legacy single-source interface
       description: |
-        Updates the single interface. `exitMode` and `nodeId` select a SOCKS5
+        Native interfaces use /policy instead. For legacy updates, `exitMode` and `nodeId` select a SOCKS5
         or subscription/manual node exit; omitting exitMode keeps the current
         mode. Changing a running exit first probes the candidate through
         Mihomo, trying a second HTTPS target if needed. Failed preflight
@@ -629,14 +628,154 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/interfaces/{id}/policy:
+    parameters:
+      - $ref: "#/components/parameters/InterfaceId"
+    get:
+      tags: [Interfaces]
+      operationId: getInterfacePolicy
+      summary: Read saved draft, committed policy and running revision
+      responses:
+        "200":
+          description: Policy snapshot with validation findings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PolicyDocument"
+        "404":
+          description: Native interface not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        default:
+          description: Invalid request, untrusted write, internal error or failed rollback
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      tags: [Interfaces]
+      operationId: saveInterfaceDraft
+      summary: Save a draft including incomplete links without reloading the engine
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DraftRequest"
+      responses:
+        "200":
+          description: Policy snapshot with validation findings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PolicyDocument"
+        "404":
+          description: Native interface not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Stale draft, invalid policy, unavailable exit or failed activation with recovery
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        default:
+          description: Invalid request, untrusted write, internal error or failed rollback
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/interfaces/{id}/policy/validate:
+    parameters:
+      - $ref: "#/components/parameters/InterfaceId"
+    post:
+      tags: [Interfaces]
+      operationId: validateInterfaceDraft
+      summary: Check a proposed draft without saving it or changing traffic
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DraftRequest"
+      responses:
+        "200":
+          description: Policy snapshot with validation findings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PolicyDocument"
+        "404":
+          description: Native interface not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Stale draft, invalid policy, unavailable exit or failed activation with recovery
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        default:
+          description: Invalid request, untrusted write, internal error or failed rollback
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/interfaces/{id}/policy/apply:
+    parameters:
+      - $ref: "#/components/parameters/InterfaceId"
+    post:
+      tags: [Interfaces]
+      operationId: applyInterfacePolicy
+      summary: Commit the specified saved version, updating live listeners with rollback
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApplyRequest"
+      responses:
+        "200":
+          description: Policy snapshot with validation findings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PolicyDocument"
+        "404":
+          description: Native interface not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Stale draft, invalid policy, unavailable exit or failed activation with recovery
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        default:
+          description: Invalid request, untrusted write, internal error or failed rollback
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/interfaces/{id}/start:
     post:
       tags:
         - Interfaces
       operationId: startInterface
-      summary: Start the interface TUN and policy routing
+      summary: Start the last committed configuration
       description: |
-        Starts the Shared Engine TUN Listener with the selected SOCKS5 or node
+        Native mode registers its owned proto none mapping in netifd, starts
+        the TUN and verifies both. OpenWrt selects ingress. No automatic
+        routing, NAT, DHCP or firewall changes are made in this mode.
+        Legacy mode starts a TUN Listener with the selected SOCKS5 or node
         exit, installs the TunFlow-only nftables selection and fwmark rule, and
         verifies the TUN and policy route before reporting `running`. Only IPv4
         TCP from the selected source enters the exit; DNS, UDP and IPv6 keep
@@ -714,7 +853,8 @@ paths:
       operationId: restartInterface
       summary: Restart the interface with its current configuration
       description: |
-        Protects the running interface's selected IPv4 TCP traffic before
+        Native mode reconciles the committed listener in the shared engine.
+        Legacy mode protects the selected IPv4 TCP traffic before
         stopping the engine and rebuilding its policy. If protection cannot
         be installed, the old engine stays active. A failed relaunch leaves
         the interface in `error` with traffic blocked until a successful
@@ -760,7 +900,8 @@ paths:
       operationId: diagnoseInterface
       summary: Inspect each runtime layer and test proxy egress
       description: |
-        Reports the live engine process, TUN device, policy rule, policy route,
+        Native mode checks engine, TUN and netifd. External ingress is skipped.
+        Legacy mode checks engine, TUN device, policy rule, policy route,
         nftables table, firewall4 allow rules, exit connectivity, and an actual
         HTTP request through the selected exit. `overall` is `healthy` only
         when every required check passes. The proxy egress probe uses a
@@ -1532,6 +1673,8 @@ components:
       required:
         - id
         - name
+        - revision
+        - ruleCount
         - sourceIp
         - exitMode
         - nodeId
@@ -1550,17 +1693,24 @@ components:
           type: string
         name:
           type: string
-        sourceIp:
+        logicalName:
           type: string
-          format: ipv4
+          description: Stable netifd name for native interfaces
+        ruleCount: { type: integer, minimum: 0 }
+        revision: { type: integer, minimum: 0 }
+        sourceIp:
+          oneOf:
+            - { type: string, format: ipv4 }
+            - { const: "" }
         exitMode:
           type: string
           enum:
+            - policy
             - socks5
             - node
         nodeId:
           type: string
-          description: Selected deduplicated node; empty in socks5 mode
+          description: Committed default in policy mode or selected legacy node, otherwise empty
         nodeName:
           type: string
           description: Display name of the selected node; empty in socks5 mode
@@ -1607,7 +1757,7 @@ components:
         id:
           type: string
           description: |
-            One of `engine`, `tun`, `policyRule`, `policyRoute`, `nftables`,
+            One of `engine`, `tun`, `netifd`, `ingress`, `policyRule`, `policyRoute`, `nftables`,
             `firewall4`, `nodeConnectivity`, or `proxyEgress`.
         status:
           type: string
@@ -1650,6 +1800,113 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/InterfaceDiagnosticCheck"
+    NativeInterfaceRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 48 }
+        exitMode: { const: policy }
+        nodeId: { type: string }
+    PolicyRule:
+      type: object
+      additionalProperties: false
+      required: [id, direction, cidr, nodeId]
+      properties:
+        id: { type: string, pattern: '^[a-zA-Z0-9_-]{1,64}$' }
+        direction: { enum: [source, destination] }
+        cidr:
+          type: string
+          maxLength: 64
+          description: IPv4 address or prefix. Hosts become /32 on apply.
+        nodeId: { type: string, description: Empty only for an incomplete draft }
+    InterfacePolicy:
+      type: object
+      additionalProperties: false
+      required: [name, defaultNodeId, rules]
+      properties:
+        name: { type: string }
+        defaultNodeId: { type: string, description: Required nonempty on apply }
+        rules:
+          type: array
+          maxItems: 512
+          description: Highest priority first. The first match wins.
+          items:
+            $ref: "#/components/schemas/PolicyRule"
+    CanvasLayout:
+      type: object
+      additionalProperties: false
+      required: [nodes, positions]
+      properties:
+        nodes:
+          type: array
+          maxItems: 512
+          uniqueItems: true
+          description: Library IDs including all targets and unused pinned nodes
+          items: { type: string }
+        positions:
+          type: object
+          description: Keyed by interface, default, rule ID or catalog node ID
+          additionalProperties:
+            type: object
+            required: [x, y]
+            additionalProperties: false
+            properties:
+              x: { type: number, minimum: -1000000, maximum: 1000000 }
+              y: { type: number, minimum: -1000000, maximum: 1000000 }
+        viewport:
+          type: object
+          required: [x, y, zoom]
+          additionalProperties: false
+          properties:
+            x: { type: number, minimum: -1000000, maximum: 1000000 }
+            y: { type: number, minimum: -1000000, maximum: 1000000 }
+            zoom: { type: number, minimum: 0.05, maximum: 5 }
+    ApplyRequest:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: { type: integer, minimum: 1 }
+    DraftRequest:
+      type: object
+      additionalProperties: false
+      required: [version, draft, layout]
+      properties:
+        version: { type: integer, minimum: 1 }
+        draft:
+          $ref: "#/components/schemas/InterfacePolicy"
+        layout:
+          $ref: "#/components/schemas/CanvasLayout"
+    PolicyDocument:
+      type: object
+      additionalProperties: false
+      required: [version, revision, runningRevision, enabled, logicalName, draft, applied, layout, issues]
+      properties:
+        version: { type: integer, minimum: 1, description: Optimistic write token }
+        revision: { type: integer, minimum: 0, description: Committed policy revision }
+        runningRevision: { type: integer, minimum: 0, description: Zero if stopped or unhealthy }
+        enabled: { type: boolean, description: Desired activation across service restarts }
+        logicalName: { type: string }
+        draft:
+          $ref: "#/components/schemas/InterfacePolicy"
+        applied:
+          oneOf:
+            - { type: "null" }
+            - $ref: "#/components/schemas/InterfacePolicy"
+        layout:
+          $ref: "#/components/schemas/CanvasLayout"
+        issues:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [object, code]
+            properties:
+              object: { type: string }
+              code:
+                enum: [missing_target, missing_node, invalid_name, duplicate_name, invalid_cidr, shadowed]
+              shadowedBy: { type: string, description: Earlier rule ID for a nonblocking warning }
     InterfaceRequest:
       type: object
       additionalProperties: false
@@ -1928,6 +2185,7 @@ components:
             `download_busy`, `download_not_found`, `forbidden`,
             `interface_not_found`, `interface_exists`, `core_not_prepared`,
             `exit_unavailable`, `apply_failed_restored`, `rollback_failed`,
+            `stale_policy`, `invalid_policy`, `native_not_ready`,
             `subscription_not_found`, `subscription_in_use`,
             `subscription_refresh_failed`, `node_not_found`, `node_in_use`,
             `node_managed`, `delay_failed`, `delay_timeout`, `delay_unavailable`,

@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 // React Flow's full theme first so Tailwind utilities win when both target the same element.
 import '@xyflow/react/dist/style.css'
 import './index.css'
+import './workspace.css'
 import App from './App'
 import { applyTheme, resolveTheme } from './lib/theme'
 import { usePreferencesStore } from './store/preferences'

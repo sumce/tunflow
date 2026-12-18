@@ -1,10 +1,13 @@
 export type InterfaceState = 'stopped' | 'running' | 'error'
-export type InterfaceExitMode = 'socks5' | 'node'
+export type InterfaceExitMode = 'socks5' | 'node' | 'policy'
 
 export type VirtualInterface = {
   id: string
   name: string
   sourceIp: string
+  logicalName?: string
+  revision?: number
+  ruleCount?: number
   exitMode: InterfaceExitMode
   nodeId: string
   nodeName: string
@@ -48,7 +51,7 @@ export type InterfaceDiagnostics = {
 
 export type InterfaceInput = {
   name: string
-  sourceIp: string
+  sourceIp?: string
   /** Omitted on create means socks5; omitted on update keeps the current mode. */
   exitMode?: InterfaceExitMode
   nodeId?: string
@@ -59,6 +62,9 @@ export type InterfaceInput = {
 }
 
 export type InterfaceErrorKind =
+  | 'stale_policy'
+  | 'native_not_ready'
+  | 'invalid_policy'
   | 'invalid_request'
   | 'forbidden'
   | 'interface_not_found'
@@ -93,6 +99,9 @@ const ERROR_BY_STATUS: Record<number, Partial<Record<string, InterfaceErrorKind>
     node_not_found: 'node_not_found',
   },
   409: {
+    stale_policy: 'stale_policy',
+    invalid_policy: 'invalid_policy',
+    native_not_ready: 'native_not_ready',
     interface_exists: 'interface_exists',
     node_in_use: 'node_in_use',
     core_not_prepared: 'core_not_prepared',
@@ -112,7 +121,7 @@ export function isVirtualInterface(value: unknown): value is VirtualInterface {
     typeof value.id === 'string' &&
     typeof value.name === 'string' &&
     typeof value.sourceIp === 'string' &&
-    (value.exitMode === 'socks5' || value.exitMode === 'node') &&
+    (value.exitMode === 'socks5' || value.exitMode === 'node' || value.exitMode === 'policy') &&
     typeof value.nodeId === 'string' &&
     typeof value.nodeName === 'string' &&
     typeof value.socks5Host === 'string' &&
@@ -167,7 +176,7 @@ export function isInterfaceDiagnostics(value: unknown): value is InterfaceDiagno
   )
 }
 
-async function interfaceRequest<T>(
+export async function interfaceRequest<T>(
   path: string,
   init: RequestInit,
   validate: (value: unknown) => value is T,

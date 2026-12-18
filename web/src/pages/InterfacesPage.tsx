@@ -1,5 +1,5 @@
 import {
-  AlertTriangle,
+  Plus,
   Cpu,
   LoaderCircle,
   Network,
@@ -75,6 +75,7 @@ export function InterfacesPage() {
   const [runtime, setRuntime] = useState<CoreRuntimeStatus | null>(null)
   const [artifacts, setArtifacts] = useState<CoreArtifact[]>([])
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
+  const [legacy, setLegacy] = useState(false)
   const [editing, setEditing] = useState<VirtualInterface | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<string | null>(null)
@@ -84,6 +85,9 @@ export function InterfacesPage() {
   const errorText = useCallback(
     (kind: string) => {
       switch (kind) {
+        case 'invalid_policy':
+        case 'native_not_ready':
+          return t(`canvas.${kind}`)
         case 'invalid_request':
           return t('interfaces.errorKind.invalid_request')
         case 'forbidden':
@@ -251,6 +255,7 @@ export function InterfacesPage() {
         ? await updateInterface(editing.id, input)
         : await createInterface(input)
       setEditing(null)
+      setLegacy(false)
       setForm(EMPTY_FORM)
       return result
     }, editing?.state === 'running')
@@ -285,12 +290,14 @@ export function InterfacesPage() {
         }
       />
 
-      <Panel className="border-warning/40 bg-warning-soft/30 p-4 sm:p-5">
-        <div className="flex items-start gap-3">
-          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-warning" aria-hidden="true" />
-          <p className="text-sm leading-6 text-foreground/90">{t('interfaces.mvp.notice')}</p>
-        </div>
-      </Panel>
+      <div className="flex flex-wrap items-center gap-2">
+        <Link className={buttonStyles({ variant: 'primary' })} to="/topology?create=1">
+          <Plus size={16} />{t('canvas.new')}
+        </Link>
+        {!items.some(item => item.exitMode !== 'policy') && (
+          <Button variant="ghost" onClick={() => setLegacy(!legacy)}>{t('canvas.legacy')}</Button>
+        )}
+      </div>
 
       {error ? (
         <Panel role="alert" className="border-danger/40 bg-danger-soft/30 p-4 text-sm text-danger">
@@ -381,7 +388,9 @@ export function InterfacesPage() {
                 <div>
                   <h2 className="text-base font-semibold">{item.name}</h2>
                   <p className="mt-1 text-sm text-muted">
-                    {item.exitMode === 'node'
+                    {item.exitMode === 'policy'
+                      ? [item.logicalName, t('canvas.rules', { count: item.ruleCount ?? 0 }), item.revision ? 'v'+item.revision : t('canvas.unapplied')].join(' · ')
+                      : item.exitMode === 'node'
                       ? `${item.sourceIp} → ${exitNodeName}`
                       : `${item.sourceIp} → ${item.socks5Host}:${item.socks5Port}`}
                   </p>
@@ -396,15 +405,15 @@ export function InterfacesPage() {
                 <dt className="text-muted">{t('interfaces.detail.exitMode')}</dt>
                 <dd>
                   {t(
-                    item.exitMode === 'node'
+                    item.exitMode === 'policy' ? 'canvas.policy' : item.exitMode === 'node'
                       ? 'interfaces.exitMode.node'
                       : 'interfaces.exitMode.socks5',
                   )}
                 </dd>
               </div>
-              {item.exitMode === 'node' ? (
+              {item.exitMode !== 'socks5' ? (
                 <div className="flex justify-between gap-3 border-b border-border/50 py-1.5">
-                  <dt className="text-muted">{t('interfaces.detail.node')}</dt>
+                  <dt className="text-muted">{t(item.exitMode === 'policy' ? 'canvas.default' : 'interfaces.detail.node')}</dt>
                   <dd className="wrap-anywhere text-right font-medium">{exitNodeName}</dd>
                 </div>
               ) : (
@@ -433,7 +442,8 @@ export function InterfacesPage() {
             ) : null}
             {item.state !== 'stopped' ? (
               <InterfaceDiagnosticsPanel
-                diagnostics={diagnostics}
+                native={item.exitMode === 'policy'}
+                diagnostics={diagnostics?.interfaceId === item.id ? diagnostics : null}
                 busy={busy === `diagnose:${item.id}`}
                 onDiagnose={() => void diagnose(item.id)}
               />
@@ -454,7 +464,7 @@ export function InterfacesPage() {
                 <Button
                   variant="primary"
                   size="sm"
-                  disabled={busy !== null || !runtime?.ready}
+                  disabled={busy !== null || !runtime?.ready || (item.exitMode === 'policy' && !item.revision)}
                   onClick={() =>
                     void run(`start:${item.id}`, () => startInterface(item.id), true)
                   }
@@ -480,15 +490,19 @@ export function InterfacesPage() {
                   {t('interfaces.action.restart')}
                 </Button>
               ) : null}
-              <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => beginEdit(item)}>
+              {item.exitMode === 'policy' ? (
+                <Link className={buttonStyles({ variant: 'secondary', size: 'sm' })} to={'/topology?interface=' + item.id}>
+                  <Pencil size={14} />{t('canvas.open')}
+                </Link>
+              ) : <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => beginEdit(item)}>
                 <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                 {t('interfaces.action.edit')}
-              </Button>
+              </Button>}
               <Button
                 variant="ghost"
                 size="sm"
                 disabled={busy !== null}
-                onClick={() => void run(`delete:${item.id}`, () => deleteInterface(item.id))}
+                onClick={() => window.confirm(t('canvas.confirmDelete')) && void run(`delete:${item.id}`, () => deleteInterface(item.id))}
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                 {t('interfaces.action.delete')}
@@ -498,7 +512,7 @@ export function InterfacesPage() {
         )
       })}
 
-      {editing || (!loading && items.length === 0) ? (
+      {editing || legacy ? (
         <Panel className="p-5 sm:p-6">
           <h2 className="text-base font-semibold">
             {editing ? t('interfaces.form.editTitle') : t('interfaces.form.title')}

@@ -48,6 +48,10 @@ func (m *Manager) Diagnose(ctx context.Context, id string) (Diagnostics, error) 
 		}
 		return Diagnostics{}, err
 	}
+	if item.ExitMode == ExitModePolicy {
+		defer m.mu.Unlock()
+		return m.nativeDiagnosticsLocked(ctx, item)
+	}
 	inst := m.runtime[id]
 	var (
 		handle      EngineHandle
